@@ -84,8 +84,17 @@ commits since the day before, so quiet days cost no Claude calls. A manual run c
 The plain tools (pip-audit, bandit, ruff, vulture) only know Python. For any other repo, such as
 a Unity C# game, the bot skips them and goes straight to an AI check: an agent with read-only
 tools looks for security problems and unused code, with Unity rules (engine callbacks, methods
-wired up in scenes or prefabs, serialized fields are never "unused"). The fixer, file guards,
-deletion proof and reviewbot work the same. Fixes only edit existing files, so Unity's `.meta`
+wired up in scenes or prefabs, serialized fields are never "unused"). There are four more AI fix kinds for
+these repos: `fix: bugs` (likely bugs such as missing null checks), `fix: performance` (slow code
+that runs every frame), `fix: multiplayer` (host vs client mistakes; only when the code is
+networked) and `fix: cleanup` (events, coroutines and objects never cleaned up).
+
+Each run reads a set of files closely instead of skimming the whole repo: every file changed in
+the last day, plus the next slice of the repo's own code (vendored code like Plugins and
+Packages is left out). Seven slices make a full pass, so every file gets a close read once every
+seven runs. The slice counter is kept between runs in the Actions cache, under hashed names.
+
+The fixer, file guards, deletion proof and reviewbot work the same. Fixes only edit existing files, so Unity's `.meta`
 files never get out of step. The clone skips Git LFS files, since art and audio aren't checked.
 
 ### Private repos

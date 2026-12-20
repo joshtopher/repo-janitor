@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from janitor import evidence, fixer, gitops, testrun
+from janitor import evidence, fixer, gitops, scope, testrun
 from janitor.checks import agentic, dead_code, security, stale_docs
 from janitor.config import Config, load_config
 from janitor.findings import Finding
@@ -26,6 +26,10 @@ TITLES = {
     "security": "Fix security findings",
     "stale-docs": "Update stale docs",
     "dead-code": "Remove dead code",
+    "bugs": "Fix likely bugs",
+    "performance": "Speed up per-frame code",
+    "multiplayer": "Fix host and client mistakes",
+    "cleanup": "Clean up leaked events and objects",
 }
 MAX_FINDINGS_PER_PR = 15
 
@@ -140,14 +144,21 @@ class RunReport:
 
 
 def find_issues(
-    repo_dir: Path, check: str, call: Callable[..., Any] | None, agent_kwargs: dict
+    repo_dir: Path,
+    check: str,
+    call: Callable[..., Any] | None,
+    agent_kwargs: dict,
+    files: list[str] | None = None,
 ) -> list[Finding]:
     python = agentic.is_python_repo(repo_dir)
     if check == "stale-docs":
         found = stale_docs.find(repo_dir, call, python=python, **agent_kwargs)
     elif not python:
-        # No language tools for this repo yet: go straight to the AI check.
-        found = agentic.find(repo_dir, check, call, **agent_kwargs)
+        # No language tools for this repo yet: go straight to the AI check, reading today's
+        # files closely (changed in the last day, plus a slice that rotates through the repo).
+        found = agentic.find(repo_dir, check, call, files=files or [], **agent_kwargs)
+    elif check in agentic.UNITY_KINDS:
+        found = []  # these AI kinds are for repos the plain tools don't cover
     elif check == "security":
         found = security.find(repo_dir)
     elif check == "dead-code":
@@ -218,6 +229,7 @@ class Janitor:
         reviewer: Callable[..., Any] | None = None,
         cost_log: str = "runs/agent_costs.jsonl",
         workdir: Path | None = None,
+        rotation_file: str | None = None,
     ):
         self.cfg = cfg
         self.gh = gh
@@ -226,6 +238,7 @@ class Janitor:
         self.agent_kwargs = {"cost_log": cost_log, "daily_cap": cfg.daily_cap}
         self.workdir = workdir
         self.baseline = testrun.TestResult(ok=True, ran=False, summary="not run")
+        self.rotation = scope.Rotation(rotation_file)
 
     # ---------- one repo ----------
 
@@ -239,10 +252,27 @@ class Janitor:
                     if pr["head"]["ref"].startswith(f"janitor/{check}-"):
                         open_checks.add(check)
         plans = []
+        files: list[str] = []
+        ai_repo = use_agent and not agentic.is_python_repo(repo_dir)
+        if ai_repo:
+            # Today's close-read files: changed in the last day, plus the next slice.
+            files = scope.pick(repo_dir, self.rotation.current(repo))
         for check in self.cfg.checks:
+            if check in open_checks:
+                # Don't spend a call finding more of what an open PR already covers.
+                plans.append(
+                    PRPlan(
+                        repo=repo,
+                        check=check,
+                        findings=[],
+                        status="skipped",
+                        note="a janitor PR for this is already open",
+                    )
+                )
+                continue
             try:
                 found = find_issues(
-                    repo_dir, check, self.call if use_agent else None, self.agent_kwargs
+                    repo_dir, check, self.call if use_agent else None, self.agent_kwargs, files
                 )
             except Exception as e:  # one broken check shouldn't stop the others
                 report.errors.append(f"{repo} {check}: {e}")
@@ -255,9 +285,9 @@ class Janitor:
             plan = PRPlan(repo=repo, check=check, findings=fixable)
             # Findings past the per-PR cap aren't fixed this time, but they aren't "new" either.
             plan.known = all_fixable[MAX_FINDINGS_PER_PR:]
-            if check in open_checks:
-                plan.status, plan.note = "skipped", "a janitor PR for this is already open"
             plans.append(plan)
+        if ai_repo:
+            self.rotation.advance(repo)
         return plans
 
     def make_fix(
@@ -445,6 +475,7 @@ class Janitor:
             repo_dir = local_dir or Path(tmp) / "repo"
             if local_dir is None:
                 gitops.clone(self.gh.clone_url(repo), repo_dir, self.gh.token)
+                gitops.deepen(repo_dir, self.gh.token)  # a day's history, to see what changed
             plans = self.plan_repo(repo, repo_dir, report, use_agent=not dry_run)
             report.prs += plans
             todo = [p for p in plans if p.status == "planned"][:budget]
@@ -577,7 +608,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         from janitor.github import GitHub
 
-        janitor = Janitor(cfg, gh=GitHub(), call=call)
+        janitor = Janitor(cfg, gh=GitHub(), call=call, rotation_file="state/rotation.json")
         budget = cfg.max_prs
         since = None
         if args.skip_unchanged:

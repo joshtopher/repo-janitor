@@ -49,6 +49,26 @@ RULES = {
         "is used, is public API named in the README, is an entry point, or is called by a "
         "framework by name; skip those and say why."
     ),
+    "bugs": (
+        "Fix each likely bug with the smallest change that keeps what the code was meant to do. "
+        "If you can't tell what was intended, or the finding isn't really a bug, skip it and "
+        "say why."
+    ),
+    "performance": (
+        "Make per-frame code cheaper without changing what it does: cache component and object "
+        "lookups (in Awake or Start), reuse lists and buffers, and move work out of Update when "
+        "it doesn't need to run every frame. Skip anything where caching could go stale."
+    ),
+    "multiplayer": (
+        "Fix host vs client mistakes with the smallest change: make host-only state change only "
+        "on the host, check client input before using it, and send state clients need. Follow "
+        "the patterns the networking code already uses. Skip when who owns the state isn't clear."
+    ),
+    "cleanup": (
+        "Add the missing cleanup: unsubscribe in OnDisable or OnDestroy to match each subscribe, "
+        "stop coroutines, destroy or release objects created at runtime, dispose IDisposables. "
+        "Follow the file's existing patterns."
+    ),
 }
 
 

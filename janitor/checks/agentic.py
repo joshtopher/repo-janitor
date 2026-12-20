@@ -41,6 +41,74 @@ PROMPTS = {
     ),
 }
 
+UNITY_KINDS = {
+    "bugs": (
+        "Find likely bugs: missing null checks on things that can be null (GetComponent, Find, "
+        "destroyed objects, dictionary lookups), wrong conditions or comparisons, off-by-one "
+        "indexes, integer division where a fraction was meant, float == comparisons, state "
+        "that is never reset between rounds or matches. "
+    ),
+    "performance": (
+        "Find slow code that runs every frame or every physics step (Update, FixedUpdate, "
+        "LateUpdate, OnGUI, and methods they call): GetComponent, Find or FindObjectOfType "
+        "calls, new lists, arrays or strings built each frame, LINQ, boxing, Camera.main in a "
+        "loop, and repeated work that could be cached. Ignore code that runs once. "
+    ),
+    "multiplayer": (
+        "Find host vs client mistakes in the networked game code: game state changed on a client "
+        "when only the host should change it, input or messages from clients used without "
+        "checks, state the host changes but never sends to clients, and logic that runs on every "
+        "peer when it should run once. "
+    ),
+    "cleanup": (
+        "Find things that are never cleaned up: events or delegates subscribed (+=) without a "
+        "matching unsubscribe in OnDisable or OnDestroy, coroutines or tweens never stopped, "
+        "objects, materials, textures or RenderTextures created at runtime and never destroyed "
+        "or released, and IDisposable objects never disposed. "
+    ),
+}
+for _kind, _text in UNITY_KINDS.items():
+    PROMPTS[_kind] = (
+        _text + COMMON + "\nDone means: each finding names the file and line, says what goes "
+        "wrong for the player, and points at the exact code."
+    )
+
+PLAIN_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "findings": {
+            "type": "array",
+            "maxItems": MAX_FINDINGS,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "file": {"type": "string"},
+                    "line": {"type": "integer"},
+                    "problem": {"type": "string", "maxLength": 300},
+                },
+                "required": ["file", "line", "problem"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["findings"],
+    "additionalProperties": False,
+}
+
+NETWORK_MARKERS = ("FishNet", "Mirror", "Unity.Netcode", "Photon", "NetworkBehaviour")
+
+
+def has_network_code(repo: Path, files: list[str]) -> bool:
+    for rel in files:
+        try:
+            text = (repo / rel).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if any(m in text for m in NETWORK_MARKERS):
+            return True
+    return False
+
+
 SCHEMAS = {
     "security": {
         "type": "object",
@@ -140,13 +208,27 @@ def is_python_repo(repo: Path) -> bool:
 
 
 def find(
-    repo: Path, check: str, call: Callable[..., Any] | None, **agent_kwargs: Any
+    repo: Path,
+    check: str,
+    call: Callable[..., Any] | None,
+    files: list[str] | None = None,
+    **agent_kwargs: Any,
 ) -> list[Finding]:
     if call is None or check not in PROMPTS:
         return []
+    if check == "multiplayer" and not has_network_code(repo, files or []):
+        return []  # nothing networked in what's read today
+    prompt = PROMPTS[check].format(n=MAX_FINDINGS)
+    if files:
+        listed = "\n".join(f"- {f}" for f in files)
+        prompt = (
+            "Read each of these files closely, start to end. They are today's files: the ones "
+            "changed in the last day, then a slice of the rest. Open other files as needed to "
+            f"see how code is used, but report problems in these files.\n{listed}\n\n" + prompt
+        )
     result = call(
-        PROMPTS[check].format(n=MAX_FINDINGS),
-        schema=SCHEMAS[check],
+        prompt,
+        schema=SCHEMAS.get(check, PLAIN_SCHEMA),
         tools=READ_TOOLS,
         allowed_tools=READ_TOOLS,
         cwd=repo,
@@ -172,6 +254,17 @@ def find(
                     message=message,
                     tool="security agent",
                     fixable=not secret,
+                )
+            )
+        elif check in UNITY_KINDS:
+            out.append(
+                Finding(
+                    check=check,
+                    id=f"ai-{check}-{i}",
+                    path=path,
+                    line=item.get("line"),
+                    message=item["problem"],
+                    tool=f"{check} agent",
                 )
             )
         else:

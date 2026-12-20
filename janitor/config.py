@@ -5,7 +5,15 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-KNOWN_CHECKS = ("security", "stale-docs", "dead-code")
+KNOWN_CHECKS = (
+    "security",
+    "bugs",
+    "multiplayer",
+    "performance",
+    "cleanup",
+    "dead-code",
+    "stale-docs",
+)
 
 
 @dataclass

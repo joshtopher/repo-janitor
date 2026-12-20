@@ -43,6 +43,10 @@ ALLOWED = {
     ),
     "stale-docs": lambda p: p.suffix in DOC_SUFFIXES and not p.name.startswith("requirements"),
     "dead-code": lambda p: p.suffix in CODE_SUFFIXES,
+    "bugs": lambda p: p.suffix in CODE_SUFFIXES,
+    "performance": lambda p: p.suffix in CODE_SUFFIXES,
+    "multiplayer": lambda p: p.suffix in CODE_SUFFIXES,
+    "cleanup": lambda p: p.suffix in CODE_SUFFIXES,
 }
 
 
@@ -82,6 +86,18 @@ def clone(url: str, dest: Path, token: str | None = None) -> None:
     )
     if proc.returncode != 0:
         raise RuntimeError("git clone failed (check the token can read this repo)")
+
+
+def deepen(repo: Path, token: str | None = None, since_days: int = 3) -> None:
+    """Fetch the last few days of history into the shallow clone (best effort)."""
+    subprocess.run(
+        ["git", *_auth(token), "fetch", "-q", f"--shallow-since={since_days} days ago", "origin"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"},
+    )
 
 
 def new_branch(repo: Path, name: str) -> None:

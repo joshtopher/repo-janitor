@@ -7,7 +7,8 @@ repos = [
 ]
 
 # Checks to run, in this order.
-checks = ["security", "stale-docs", "dead-code"]
+checks = ["security", "bugs", "multiplayer", "performance", "cleanup", "dead-code", "stale-docs"]
+# bugs, multiplayer, performance and cleanup are AI checks for repos that aren't Python (Unity).
 
 # Most PRs one run may open, across all repos.
 max_prs = 3

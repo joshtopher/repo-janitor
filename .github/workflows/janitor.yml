@@ -56,6 +56,14 @@ jobs:
       - name: Install
         run: uv sync --python 3.12 --no-dev
 
+      # Which slice of each repo the close read is on, kept between runs (hashed, no names).
+      - name: Restore rotation state
+        uses: actions/cache@v4
+        with:
+          path: state
+          key: janitor-state-${{ github.run_id }}
+          restore-keys: janitor-state-
+
       - name: Run
         env:
           JANITOR_TOKEN: ${{ steps.app.outputs.token }}

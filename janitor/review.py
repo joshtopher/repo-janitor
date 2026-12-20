@@ -30,12 +30,32 @@ REASONS: dict[str, dict[str, str]] = {
         "incomplete_fix": "left behind code that only the removed code used",
         **COMMON,
     },
+    "bugs": {
+        "wrong_fix": "the change doesn't fix the problem, or the problem wasn't a real bug",
+        **COMMON,
+    },
+    "performance": {
+        "wrong_fix": "no real saving, or the cached value can go stale",
+        **COMMON,
+    },
+    "multiplayer": {
+        "wrong_authority": "the change puts state or checks on the wrong side (host vs client)",
+        **COMMON,
+    },
+    "cleanup": {
+        "wrong_fix": "the cleanup is unbalanced, runs at the wrong time, or wasn't needed",
+        **COMMON,
+    },
 }
 
 INSTRUCTIONS = {
     "security": "You review security fixes before they reach the repo owner.",
     "stale-docs": "You review documentation fixes before they reach the repo owner.",
     "dead-code": "You review dead-code removals before they reach the repo owner.",
+    "bugs": "You review bug fixes in a Unity game before they reach the repo owner.",
+    "performance": "You review performance fixes in a Unity game before they reach its owner.",
+    "multiplayer": "You review host and client fixes in a networked Unity game.",
+    "cleanup": "You review cleanup fixes (events, coroutines, objects) in a Unity game.",
 }
 
 

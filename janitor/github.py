@@ -15,6 +15,10 @@ LABELS = {
     "fix: security": ("b60205", "Security fix opened by repo-janitor"),
     "fix: stale-docs": ("0075ca", "Docs fix opened by repo-janitor"),
     "fix: dead-code": ("cfd3d7", "Dead code removal opened by repo-janitor"),
+    "fix: bugs": ("d93f0b", "Likely bug fix opened by repo-janitor"),
+    "fix: performance": ("5319e7", "Per-frame speedup opened by repo-janitor"),
+    "fix: multiplayer": ("1d76db", "Host and client fix opened by repo-janitor"),
+    "fix: cleanup": ("c2e0c6", "Cleanup leak fix opened by repo-janitor"),
     "bot-approved": ("0e8a16", "reviewbot approved this PR"),
     "needs-you": ("fbca04", "reviewbot still has concerns; look closely"),
 }
