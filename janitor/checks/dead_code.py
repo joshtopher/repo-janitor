@@ -49,6 +49,13 @@ def parse_vulture(text: str, repo: Path, already: set[tuple[str, int]]) -> list[
         # Unused imports and local variables are ruff's job; skip the ones it already found.
         if (path, row) in already or msg.startswith("unused import"):
             continue
+        # Fields, attributes, properties and public methods are often used from outside the
+        # repo (library API, dataclass fields), which vulture can't see. Too many false alarms.
+        if msg.startswith(("unused variable", "unused attribute", "unused property")):
+            continue
+        name = msg.split("'")[1] if "'" in msg else ""
+        if msg.startswith("unused method") and not name.startswith("_"):
+            continue
         out.append(
             Finding(
                 check=CHECK,

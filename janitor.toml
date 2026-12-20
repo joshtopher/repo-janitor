@@ -1,6 +1,10 @@
 # Repos the bot may open PRs on. Empty means it opens nothing.
-# Example: repos = ["joshtopher/agent-toolkit"]
-repos = []
+repos = [
+  "joshtopher/agent-toolkit",
+  "joshtopher/reviewbot",
+  "joshtopher/agent-trading-desk",
+  "joshtopher/repo-janitor",
+]
 
 # Checks to run, in this order.
 checks = ["security", "stale-docs", "dead-code"]

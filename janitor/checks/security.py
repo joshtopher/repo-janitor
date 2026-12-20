@@ -15,7 +15,8 @@ CHECK = "security"
 # is pushed, so the fix is changing it, not editing the file: report it, never PR it.
 SECRET_TESTS = {"B105", "B106", "B107"}
 # Too noisy to be worth a PR: "you imported subprocess", "you used assert".
-IGNORED_TESTS = {"B101", "B404", "B603", "B607"}
+# B310 (urlopen allows file://) fires on every fixed https URL, so it's noise here too.
+IGNORED_TESTS = {"B101", "B310", "B404", "B603", "B607"}
 LEVELS = {"LOW": 1, "MEDIUM": 2, "HIGH": 3}
 
 

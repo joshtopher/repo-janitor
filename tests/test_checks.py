@@ -128,3 +128,44 @@ def test_stale_docs_agent_claims(tmp_path):
     found = stale_docs.find(tmp_path, fake)
     assert [f.id for f in found] == ["claim-1"]
     assert calls[0]["tools"] == ["Read", "Glob", "Grep"]
+
+
+def test_vulture_skips_fields_and_public_methods(tmp_path):
+    write(
+        tmp_path,
+        "pkg/m.py",
+        "\n".join(
+            [
+                "from dataclasses import dataclass",
+                "",
+                "",
+                "@dataclass",
+                "class R:",
+                "    cost: float",
+                "",
+                "    def to_markdown(self):",
+                "        return ''",
+                "",
+                "    def _old(self):",
+                "        return 1",
+                "",
+                "",
+                "def unused_helper():",
+                "    return 2",
+                "",
+            ]
+        ),
+    )
+    msgs = [f.message for f in dead_code.find(tmp_path)]
+    assert not any("cost" in m or "to_markdown" in m for m in msgs)
+    assert any("_old" in m for m in msgs) and any("unused_helper" in m for m in msgs)
+
+
+def test_repo_excludes_respected(tmp_path):
+    from janitor.run import find_issues
+
+    write(tmp_path, "pyproject.toml", '[tool.ruff]\nextend-exclude = ["gen"]\n')
+    write(tmp_path, "gen/a.py", "import os\n")
+    write(tmp_path, "src/b.py", "import os\n")
+    paths = {f.path for f in find_issues(tmp_path, "dead-code", None, {})}
+    assert paths == {"src/b.py"}

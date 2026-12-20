@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import fnmatch
 import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 SECRET_ENV = {
@@ -42,6 +44,24 @@ def tool(name: str) -> str:
         if candidate.exists():
             return str(candidate)
     return shutil.which(name) or name
+
+
+def repo_excludes(root: Path) -> list[str]:
+    """Paths the repo tells ruff to skip (exclude, extend-exclude). The bot skips them in every
+    check, since they're usually generated files the owner doesn't hand-edit."""
+    path = root / "pyproject.toml"
+    if not path.exists():
+        return []
+    try:
+        ruff = tomllib.loads(path.read_text(encoding="utf-8")).get("tool", {}).get("ruff", {})
+    except tomllib.TOMLDecodeError:
+        return []
+    return [str(p).strip("./") for p in ruff.get("exclude", []) + ruff.get("extend-exclude", [])]
+
+
+def is_excluded(rel: str, patterns: list[str]) -> bool:
+    rel = rel.strip("./")
+    return any(rel == p or rel.startswith(p + "/") or fnmatch.fnmatch(rel, p) for p in patterns)
 
 
 def python_files(root: Path) -> list[Path]:

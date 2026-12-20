@@ -19,6 +19,7 @@ from janitor import evidence, fixer, gitops, testrun
 from janitor.checks import dead_code, security, stale_docs
 from janitor.config import Config, load_config
 from janitor.findings import Finding
+from janitor.proc import is_excluded, repo_excludes
 from janitor.review import review_diff
 
 TITLES = {
@@ -108,12 +109,15 @@ def find_issues(
     repo_dir: Path, check: str, call: Callable[..., Any] | None, agent_kwargs: dict
 ) -> list[Finding]:
     if check == "security":
-        return security.find(repo_dir)
-    if check == "dead-code":
-        return dead_code.find(repo_dir)
-    if check == "stale-docs":
-        return stale_docs.find(repo_dir, call, **agent_kwargs)
-    raise ValueError(check)
+        found = security.find(repo_dir)
+    elif check == "dead-code":
+        found = dead_code.find(repo_dir)
+    elif check == "stale-docs":
+        found = stale_docs.find(repo_dir, call, **agent_kwargs)
+    else:
+        raise ValueError(check)
+    skip = repo_excludes(repo_dir)
+    return [f for f in found if f.path == "dependencies" or not is_excluded(f.path, skip)]
 
 
 def report_text(plan: PRPlan, fix: fixer.FixResult | None, measured: evidence.Evidence) -> str:
