@@ -1,3 +1,4 @@
+import re
 import subprocess
 from pathlib import Path
 
@@ -55,7 +56,9 @@ class FakeAgent:
             core.write_text(text)
             # A fixer must never touch workflows; the bot reverts it.
             (repo / ".github" / "workflows" / "ci.yml").write_text("name: hacked\n")
-            return Result({"summary": "Removed old_helper.", "fixed": ["x"], "skipped": []})
+            keep = re.findall(r"\[(\S+)\] [^\n]*unused function 'main'", prompt)
+            skipped = [{"id": i, "why": "entry point"} for i in keep]
+            return Result({"summary": "Removed old_helper.", "fixed": ["x"], "skipped": skipped})
         if label == "janitor-fix-stale-docs":
             (repo / "README.md").write_text("Call `main()`.\n")
             (repo / "pkg" / "core.py").write_text("changed = True\n")  # not allowed: docs only
@@ -68,8 +71,9 @@ class FakeReviewer:
         self.verdicts = list(verdicts)
         self.seen = []
 
-    def __call__(self, *, code, report, reasons, **kw):
-        self.seen.append(code)
+    def __call__(self, *, code, report, reasons, evidence, require_evidence, **kw):
+        assert require_evidence and evidence
+        self.seen.append((code, [(e.name, e.passed) for e in evidence], kw["second_opinion"]))
         return self.verdicts.pop(0)
 
 
@@ -122,6 +126,10 @@ def test_full_run_on_local_repo(tmp_path, monkeypatch):
     assert (2, ("fix: dead-code",)) in gh.labels and (2, ("bot-approved",)) in gh.labels
     assert any("round 1: changes needed (`still_used`)" in c[1] for c in gh.comments)
     assert len(pushes) == 3  # docs PR, dead-code PR, dead-code review fix
+    # Every review got the bot's measurements; the dead-code re-run found nothing left.
+    assert ("dead-code check re-run on the branch", True) in reviewer.seen[1][1]
+    assert all(not seen[2] for seen in reviewer.seen)  # second reviewer only for security
+    assert "What the bot measured" in gh.prs[1][3]
 
     # Docs PR touched only the README; the workflow file was never changed.
     files = sh(repo, "diff", "--name-only", "main", docs_branch(gh, 0)).split()

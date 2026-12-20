@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from janitor import fixer, gitops, testrun
+from janitor import evidence, fixer, gitops, testrun
 from janitor.checks import dead_code, security, stale_docs
 from janitor.config import Config, load_config
 from janitor.findings import Finding
@@ -105,18 +105,18 @@ def find_issues(
     raise ValueError(check)
 
 
-def report_text(plan: PRPlan, fix: fixer.FixResult | None, tests: testrun.TestResult) -> str:
+def report_text(plan: PRPlan, fix: fixer.FixResult | None, measured: evidence.Evidence) -> str:
     parts = ["Findings this change should fix:"]
     parts += [f"- {f.short()}" for f in plan.findings]
     if fix:
-        parts += ["", f"Fixer's summary: {fix.summary}"]
+        parts += ["", f"Fixer's summary (its own claim): {fix.summary}"]
         if fix.skipped:
             parts += ["Skipped on purpose:"] + [f"- {s['id']}: {s['why']}" for s in fix.skipped]
-    parts += ["", f"Repo tests after the change: {tests.summary}"]
+    parts += ["", measured.markdown()]
     return "\n".join(parts)
 
 
-def pr_body(plan: PRPlan, fix: fixer.FixResult | None, tests: testrun.TestResult) -> str:
+def pr_body(plan: PRPlan, fix: fixer.FixResult | None, measured: evidence.Evidence) -> str:
     lines = [
         f"repo-janitor found {len(plan.findings)} {plan.check} issue(s) and fixed what it safely "
         "could. reviewbot reviews this PR below. It stays open for you: the bot never merges.",
@@ -133,7 +133,7 @@ def pr_body(plan: PRPlan, fix: fixer.FixResult | None, tests: testrun.TestResult
         if fix.skipped:
             lines += ["", "### Left alone", ""]
             lines += [f"- {s['id']}: {s['why']}" for s in fix.skipped]
-    lines += ["", f"**Tests:** {tests.summary}"]
+    lines += ["", "### What the bot measured", "", measured.markdown()]
     return "\n".join(lines)
 
 
@@ -154,6 +154,7 @@ class Janitor:
         self.reviewer = reviewer
         self.agent_kwargs = {"cost_log": cost_log, "daily_cap": cfg.daily_cap}
         self.workdir = workdir
+        self.baseline = testrun.TestResult(ok=True, ran=False, summary="not run")
 
     # ---------- one repo ----------
 
@@ -187,8 +188,8 @@ class Janitor:
 
     def make_fix(
         self, repo_dir: Path, plan: PRPlan, base: str
-    ) -> tuple[fixer.FixResult | None, testrun.TestResult]:
-        """Edit the clone on a new branch and commit. Returns the fix and the test result."""
+    ) -> tuple[fixer.FixResult | None, str, testrun.TestResult]:
+        """Edit the clone on a new branch and commit. Returns the fix, status, test result."""
         fix = None
         if plan.check == "dead-code":
             dead_code.auto_fix(repo_dir)  # unused imports/variables: ruff's own safe fixes
@@ -202,29 +203,47 @@ class Janitor:
         ]
         if needs_agent:
             fix = fixer.fix(repo_dir, plan.check, needs_agent, call=self.call, **self.agent_kwargs)
-        return fix, self._settle(repo_dir, plan, "Fix " + plan.check + " findings", fix)
+        status, tests = self._settle(repo_dir, plan, "Fix " + plan.check + " findings", fix)
+        return fix, status, tests
 
     def _settle(
         self, repo_dir: Path, plan: PRPlan, message: str, fix: fixer.FixResult | None
-    ) -> testrun.TestResult:
+    ) -> tuple[str, testrun.TestResult]:
+        """Keep allowed edits, run tests, commit. Status: committed, dropped or unchanged."""
         kept, dropped = gitops.keep_allowed(repo_dir, plan.check)
         if dropped:
             plan.note = f"reverted edits outside this fix type: {', '.join(dropped[:5])}"
         if plan.check == "security" and "pyproject.toml" in kept:
             if not testrun.lock_if_needed(repo_dir):
-                return testrun.TestResult(ok=False, ran=False, summary="uv couldn't update uv.lock")
+                return "dropped", testrun.TestResult(
+                    ok=False, ran=False, summary="uv couldn't update uv.lock"
+                )
             kept, _ = gitops.keep_allowed(repo_dir, plan.check)
         tests = testrun.run_tests(repo_dir)
         # uv sync may create files (.venv, a refreshed lock); keep only allowed ones again.
         kept, _ = gitops.keep_allowed(repo_dir, plan.check)
-        if not tests.ok:
-            return tests
+        # A fix that breaks passing tests is dropped. If the tests were already failing
+        # before, keep it: reviewbot sees both results and decides.
+        if not tests.ok and self.baseline.ok:
+            return "dropped", tests
         title = f"{message}\n\n" + (fix.summary if fix else "Automatic fixes from ruff.")
         if not gitops.commit(
             repo_dir, kept, title, self.cfg.bot_name, self.cfg.bot_email, self.cfg.co_author
         ):
-            return testrun.TestResult(ok=False, ran=tests.ran, summary="nothing changed")
-        return tests
+            return "unchanged", tests
+        return "committed", tests
+
+    def measure(
+        self, repo_dir: Path, plan: PRPlan, fix: fixer.FixResult | None, tests: testrun.TestResult
+    ) -> evidence.Evidence:
+        """Re-run the same plain check (no AI) and compare with what it found before."""
+        after = find_issues(repo_dir, plan.check, None, {})
+        skipped = [s["id"] for s in fix.skipped] if fix else []
+        ev = evidence.compare(plan.findings, [f for f in after if f.fixable], skipped)
+        ev.tests_before = self.baseline.summary
+        ev.tests_after = tests.summary
+        ev.tests_ok = tests.ok or not self.baseline.ok
+        return ev
 
     def review_loop(
         self,
@@ -234,7 +253,7 @@ class Janitor:
         base: str,
         branch: str,
         fix: fixer.FixResult | None,
-        tests: testrun.TestResult,
+        measured: evidence.Evidence,
         pr_number: int | None,
     ) -> None:
         for round_no in range(1, self.cfg.review_rounds + 1):
@@ -242,13 +261,20 @@ class Janitor:
             kwargs = dict(self.agent_kwargs)
             if self.reviewer is not None:
                 kwargs["reviewer"] = self.reviewer
-            verdict = review_diff(plan.check, diff, report_text(plan, fix, tests), **kwargs)
+            verdict = review_diff(
+                plan.check,
+                diff,
+                report_text(plan, fix, measured),
+                evidence=measured.for_reviewbot(plan.check),
+                **kwargs,
+            )
             plan.rounds.append(
                 {
                     "round": round_no,
                     "approved": verdict.approved,
                     "reason": verdict.reason,
                     "notes": verdict.notes,
+                    "evidence": measured.markdown(),
                 }
             )
             if pr_number is not None:
@@ -270,12 +296,12 @@ class Janitor:
                 feedback=feedback,
                 **self.agent_kwargs,
             )
-            tests = self._settle(repo_dir, plan, f"Address review round {round_no}", fix)
-            if not tests.ok:
+            status, tests = self._settle(repo_dir, plan, f"Address review round {round_no}", fix)
+            if status != "committed":
                 if pr_number is not None:
                     note = (
                         f"The fixer made no more changes after round {round_no}."
-                        if tests.summary == "nothing changed"
+                        if status == "unchanged"
                         else f"The fix for round {round_no} was dropped: {tests.summary}."
                     )
                     self.gh.comment(repo, pr_number, note)
@@ -283,6 +309,7 @@ class Janitor:
                 gitops.git(repo_dir, "checkout", "-q", "--", ".")
                 gitops.git(repo_dir, "clean", "-fdq", "-e", ".venv")
                 break
+            measured = self.measure(repo_dir, plan, fix, tests)
             if pr_number is not None:
                 gitops.push(repo_dir, branch, getattr(self.gh, "token", None))
         plan.approved = False
@@ -311,6 +338,8 @@ class Janitor:
                 return len(todo)
             base = gitops.git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD").strip()
             base_sha = gitops.git(repo_dir, "rev-parse", "HEAD").strip()
+            # Tests before any change, so a fix is judged against where the repo started.
+            self.baseline = testrun.run_tests(repo_dir)
             if self.gh is not None:
                 self.gh.ensure_labels(repo)
             opened = 0
@@ -321,25 +350,27 @@ class Janitor:
                 branch = f"janitor/{plan.check}-{stamp}"
                 gitops.new_branch(repo_dir, branch)
                 try:
-                    fix, tests = self.make_fix(repo_dir, plan, base_sha)
+                    fix, status, tests = self.make_fix(repo_dir, plan, base_sha)
                 except Exception as e:
                     plan.status, plan.note = "dropped", f"fixer failed: {e}"
                     continue
-                if not tests.ok:
-                    plan.status, plan.note = "dropped", tests.summary
+                if status != "committed":
+                    plan.status = "dropped"
+                    plan.note = tests.summary if status == "dropped" else "the fix changed nothing"
                     continue
+                measured = self.measure(repo_dir, plan, fix, tests)
                 number = None
                 if self.gh is not None:
                     gitops.push(repo_dir, branch, self.gh.token)
                     pr = self.gh.create_pr(
-                        repo, branch, base, TITLES[plan.check], pr_body(plan, fix, tests)
+                        repo, branch, base, TITLES[plan.check], pr_body(plan, fix, measured)
                     )
                     number, plan.url = pr["number"], pr["html_url"]
                     self.gh.add_labels(repo, number, [f"fix: {plan.check}"])
                 plan.status = "opened"
                 opened += 1
                 try:
-                    self.review_loop(repo, repo_dir, plan, base_sha, branch, fix, tests, number)
+                    self.review_loop(repo, repo_dir, plan, base_sha, branch, fix, measured, number)
                 except Exception as e:
                     report.errors.append(f"{repo} {plan.check} review: {e}")
                     plan.approved = False

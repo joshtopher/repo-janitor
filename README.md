@@ -11,11 +11,18 @@ never merges.
 2. Plain tools find the problems. The AI fixes them; it doesn't hunt, except for README claims.
 3. For each fix type with findings, a fixer agent (`claude -p` with read and edit tools only)
    makes the change on a new branch.
-4. The repo's own tests and lint run. A fix that breaks them is dropped.
-5. The PR opens with a `fix: ...` label.
-6. reviewbot reviews the diff and posts its verdict as a comment. If it asks for changes, the
-   fixer gets the notes and pushes another commit, up to 3 rounds.
-7. The PR ends with `bot-approved`, or `needs-you` if reviewbot still has concerns.
+4. The repo's own tests and lint run. A fix that breaks passing tests is dropped.
+5. The bot measures the fix instead of trusting the fixer: it re-runs the same check on the
+   branch (each finding gone, left on purpose, or still there; anything new) and compares the
+   tests before and after.
+6. The PR opens with a `fix: ...` label and those measurements.
+7. reviewbot gets the measurements as evidence. Any failed one is an automatic rejection
+   (reviewbot's "prove it works" rule, borrowed from
+   [pstack](https://github.com/cursor/plugins)), so no review call is spent on an unproven fix.
+   Security fixes also get a second reviewer that tries to break them.
+8. reviewbot posts its verdict as a comment. If it asks for changes, the fixer gets the notes and
+   pushes another commit, up to 3 rounds, measured again each time.
+9. The PR ends with `bot-approved`, or `needs-you` if reviewbot still has concerns.
 
 | Fix type | Found by | Fixer may change |
 | --- | --- | --- |

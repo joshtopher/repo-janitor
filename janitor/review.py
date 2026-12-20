@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from reviewbot import Verdict, review
+from reviewbot import Evidence, Verdict, review
 
 MAX_DIFF_CHARS = 60_000
 
@@ -44,9 +44,12 @@ def review_diff(
     diff: str,
     report: str,
     *,
+    evidence: list[Evidence],
     reviewer: Callable[..., Verdict] = review,
     **agent_kwargs: Any,
 ) -> Verdict:
+    """reviewbot checks the evidence first: any failed measurement is a rejection with no
+    agent call. Security fixes also get a second reviewer, since mistakes there cost most."""
     if len(diff) > MAX_DIFF_CHARS:
         diff = diff[:MAX_DIFF_CHARS] + "\n... (diff cut here)"
     return reviewer(
@@ -54,6 +57,9 @@ def review_diff(
         report=report,
         reasons=REASONS[check],
         instructions=INSTRUCTIONS[check] + " The code below is a git diff.",
+        evidence=evidence,
+        require_evidence=True,
+        second_opinion=check == "security",
         label=f"janitor-review-{check}",
         **agent_kwargs,
     )

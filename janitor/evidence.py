@@ -1,0 +1,113 @@
+"""What the bot measures about each fix, handed to reviewbot as evidence.
+
+The fixer's own report is never trusted. After every change the bot re-runs the same plain
+check on the edited repo and compares: each finding is either gone, left on purpose (the fixer
+said why), or still there. It also looks for new findings the change created and compares the
+repo's tests before and after. The bot only measures; reviewbot decides (a failed measurement
+means reviewbot rejects the change without spending an agent call).
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+
+from reviewbot import Evidence as ReviewEvidence
+
+from janitor.findings import Finding
+
+
+def key(f: Finding) -> str:
+    """A finding's identity that survives line numbers moving after an edit."""
+    if f.id.startswith(("dep-", "doc-")):
+        return f.id
+    return f"{f.tool.split()[0]}|{f.path}|{f.message}"
+
+
+@dataclass
+class Evidence:
+    checked: int  # findings the plain check can re-test
+    gone: list[Finding] = field(default_factory=list)
+    left_on_purpose: list[Finding] = field(default_factory=list)
+    still_there: list[Finding] = field(default_factory=list)
+    new: list[Finding] = field(default_factory=list)
+    agent_only: list[Finding] = field(default_factory=list)  # only reviewbot can judge these
+    tests_before: str = ""
+    tests_after: str = ""
+    tests_ok: bool = True
+
+    def for_reviewbot(self, check: str) -> list[ReviewEvidence]:
+        out = []
+        if self.checked:
+            detail = (
+                f"{len(self.gone)} of {self.checked} findings gone, "
+                f"{len(self.left_on_purpose)} left on purpose, {len(self.still_there)} still "
+                f"there, {len(self.new)} new"
+            )
+            out.append(
+                ReviewEvidence(
+                    f"{check} check re-run on the branch",
+                    not self.still_there and not self.new,
+                    detail,
+                )
+            )
+        out.append(
+            ReviewEvidence(
+                "repo tests no worse than before",
+                self.tests_ok,
+                f"before: {self.tests_before or 'not run'}; after: {self.tests_after or 'not run'}",
+            )
+        )
+        return out
+
+    def markdown(self) -> str:
+        lines = [
+            "The bot re-ran the same check on this branch:",
+            "",
+            f"- Gone: {len(self.gone)} of {self.checked}",
+        ]
+        if self.left_on_purpose:
+            lines.append(f"- Left on purpose: {len(self.left_on_purpose)} (reasons below)")
+        if self.still_there:
+            lines.append(f"- Still there: {len(self.still_there)}")
+            lines += [f"  - {f.short()}" for f in self.still_there[:10]]
+        if self.new:
+            lines.append(f"- New problems the change created: {len(self.new)}")
+            lines += [f"  - {f.short()}" for f in self.new[:10]]
+        if self.agent_only:
+            lines.append(f"- Checked by reviewbot only: {len(self.agent_only)} README claim(s)")
+        lines.append(f"- Tests before: {self.tests_before or 'not run'}")
+        lines.append(f"- Tests after: {self.tests_after or 'not run'}")
+        return "\n".join(lines)
+
+
+def compare(
+    before: Iterable[Finding],
+    after: Iterable[Finding],
+    skipped_ids: Iterable[str] = (),
+) -> Evidence:
+    before = list(before)
+    after = list(after)
+    skipped = set(skipped_ids)
+    agent_only = [f for f in before if f.tool == "docs agent"]
+    testable = [f for f in before if f.tool != "docs agent"]
+    after_testable = [f for f in after if f.tool != "docs agent"]
+
+    remaining = Counter(key(f) for f in after_testable)
+    ev = Evidence(checked=len(testable), agent_only=agent_only)
+    for f in testable:
+        k = key(f)
+        if remaining[k] > 0:
+            remaining[k] -= 1
+            (ev.left_on_purpose if f.id in skipped else ev.still_there).append(f)
+        else:
+            ev.gone.append(f)
+    before_keys = Counter(key(f) for f in before)
+    for f in after_testable:
+        k = key(f)
+        if before_keys[k] > 0:
+            before_keys[k] -= 1
+        else:
+            ev.new.append(f)
+    return ev
