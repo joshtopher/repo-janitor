@@ -29,6 +29,14 @@ class Config:
     def is_private(self, repo: str) -> bool:
         return repo.lower() in {r.lower() for r in self.private_repos}
 
+    def resolve_label(self, name: str) -> str:
+        key = name.strip().lower().replace(" ", "-")
+        if key.startswith("private-") and key[8:].isdigit():
+            i = int(key[8:]) - 1
+            if 0 <= i < len(self.private_repos):
+                return self.private_repos[i]
+        return name
+
     def private_label(self, repo: str) -> str:
         names = [r.lower() for r in self.private_repos]
         return f"private repo {names.index(repo.lower()) + 1}"

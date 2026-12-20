@@ -48,3 +48,10 @@ def test_daily_run_skips_unchanged_repos(tmp_path, monkeypatch):
     out = json.loads(next(tmp_path.glob("run-*.json")).read_text())
     assert code == 0 and len(calls) == 2
     assert out["unchanged"] == ["me/a", "private repo 1"]
+
+
+def test_private_label_resolves():
+    cfg = Config(private_repos=["me/a", "me/b"])
+    assert cfg.resolve_label("private-2") == "me/b"
+    assert cfg.resolve_label("private-9") == "private-9"
+    assert cfg.resolve_label("me/pub") == "me/pub"

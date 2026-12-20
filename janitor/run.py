@@ -555,7 +555,13 @@ def main(argv: list[str] | None = None) -> int:
             local_dir=args.local.resolve(),
         )
     else:
-        repos = args.repo or (cfg.repos + cfg.private_repos)
+        # "private-1" picks the first private repo, so a manual run never shows its real name
+        # in the run's inputs, which GitHub displays without hiding.
+        repos = (
+            [cfg.resolve_label(r) for r in args.repo]
+            if args.repo
+            else (cfg.repos + cfg.private_repos)
+        )
         not_allowed = [r for r in repos if not cfg.allows(r)]
         if not_allowed:
             print(f"{len(not_allowed)} repo(s) aren't allowed (not in janitor.toml or the secret)")
