@@ -13,7 +13,7 @@ on:
         type: boolean
         default: true
       repo:
-        description: "Only this repo (owner/name, must be in janitor.toml). Empty = all."
+        description: "Only this repo (owner/name, in janitor.toml or the private list). Empty = all."
         default: ""
 
 permissions:
@@ -60,9 +60,13 @@ jobs:
         env:
           JANITOR_TOKEN: ${{ steps.app.outputs.token }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Optional: private repos, one owner/name per line. Kept out of janitor.toml (public).
+          JANITOR_PRIVATE_REPOS: ${{ secrets.JANITOR_PRIVATE_REPOS }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '--dry-run' || '' }}
           ONLY_REPO: ${{ inputs.repo }}
-        run: uv run janitor $DRY_RUN ${ONLY_REPO:+--repo "$ONLY_REPO"}
+          # The daily run skips repos with no commits since the day before. A manual run checks all.
+          SKIP: ${{ github.event_name == 'schedule' && '--skip-unchanged 25' || '' }}
+        run: uv run janitor $DRY_RUN $SKIP ${ONLY_REPO:+--repo "$ONLY_REPO"}
 
       - name: Keep the run report
         if: always()

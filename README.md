@@ -76,7 +76,21 @@ were cut.
 4. List the repos in `janitor.toml`.
 5. Actions, janitor, Run workflow. The dry-run box is on by default.
 
-Runs every day, and on demand from the Actions tab.
+Runs every day, and on demand from the Actions tab. The daily run skips repos with no new
+commits since the day before, so quiet days cost no Claude calls. A manual run checks every repo.
+
+### Private repos
+
+This repo is public, so its logs and run files are public too. Private repos never go in
+`janitor.toml`. Instead:
+
+1. Install the janitor bot app on the private repo.
+2. Add a secret `JANITOR_PRIVATE_REPOS` to this repo, with one `owner/name` per line.
+
+The bot works on them as usual, and their PRs stay in the private repo. Public output only says
+"private repo 1" with the fix type, the number of findings and the outcome: no repo name, link,
+file paths, findings or review notes. GitHub also hides each line of the secret if it ever shows
+up in a log.
 
 ## Run it locally
 

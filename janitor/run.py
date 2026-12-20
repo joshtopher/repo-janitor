@@ -11,7 +11,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +40,22 @@ class PRPlan:
     url: str = ""
     approved: bool | None = None
     rounds: list[dict] = field(default_factory=list)
+    private_label: str = ""  # set for private repos: shown instead of any detail
+
+    def public_view(self) -> PRPlan:
+        """What may appear in public logs and files. For a private repo: the fix type, the
+        count and the outcome only. No repo name, link, file paths, findings or review notes."""
+        if not self.private_label:
+            return self
+        return PRPlan(
+            repo=self.private_label,
+            check=self.check,
+            findings=[],
+            status=self.status,
+            approved=self.approved,
+            rounds=[{"round": r["round"], "approved": r["approved"]} for r in self.rounds],
+            private_label=self.private_label,
+        )
 
 
 @dataclass
@@ -49,6 +65,8 @@ class RunReport:
     prs: list[PRPlan] = field(default_factory=list)
     report_only: list[Finding] = field(default_factory=list)  # leaked secrets and the like
     errors: list[str] = field(default_factory=list)
+    private_report_only: int = 0
+    unchanged: list[str] = field(default_factory=list)  # skipped: no new commits
 
     def to_json(self) -> dict:
         return {
@@ -57,6 +75,7 @@ class RunReport:
             "prs": [
                 {
                     "repo": p.repo,
+                    "finding_count": n,
                     "check": p.check,
                     "status": p.status,
                     "note": p.note,
@@ -65,9 +84,11 @@ class RunReport:
                     "rounds": p.rounds,
                     "findings": [f.as_dict() for f in p.findings],
                 }
-                for p in self.prs
+                for p, n in ((x.public_view(), len(x.findings)) for x in self.prs)
             ],
             "report_only": [f.as_dict() for f in self.report_only],
+            "private_report_only": self.private_report_only,
+            "unchanged": self.unchanged,
             "errors": self.errors,
         }
 
@@ -78,17 +99,23 @@ class RunReport:
         ]
         if self.prs:
             lines += ["| Repo | Fix type | Findings | Result |", "| --- | --- | --- | --- |"]
-            for p in self.prs:
+            for plan in self.prs:
+                p, count = plan.public_view(), len(plan.findings)
                 result = p.url or p.status
                 if p.approved is not None:
                     result += " (bot-approved)" if p.approved else " (needs-you)"
                 if p.note:
                     result += f": {p.note}"
-                lines.append(f"| {p.repo} | {p.check} | {len(p.findings)} | {result} |")
+                lines.append(f"| {p.repo} | {p.check} | {count} | {result} |")
         else:
             lines.append("Nothing to fix.")
+        if self.unchanged:
+            lines += ["", f"Skipped, no new commits: {', '.join(self.unchanged)}"]
         reasons = Counter(
-            r["reason"] for p in self.prs for r in p.rounds if not r["approved"] and r["reason"]
+            r["reason"]
+            for p in self.prs
+            for r in p.public_view().rounds
+            if not r["approved"] and r.get("reason")
         )
         if reasons:
             # A reason that keeps coming back is a candidate for a plain check.
@@ -100,6 +127,12 @@ class RunReport:
         if self.report_only:
             lines += ["", "**Look at these yourself (never put in a PR):**", ""]
             lines += [f"- {f.short()}" for f in self.report_only]
+        if self.private_report_only:
+            lines += [
+                "",
+                f"**{self.private_report_only} leaked-key warning(s) in private repos.** Details "
+                "are hidden here; run the bot with --local on that repo to see them.",
+            ]
         if self.errors:
             lines += ["", "**Errors:**", ""] + [f"- {e}" for e in self.errors]
         return "\n".join(lines) + "\n"
@@ -366,7 +399,36 @@ class Janitor:
         budget: int,
         local_dir: Path | None = None,
     ) -> int:
-        """Returns how many PRs were opened (or would be, in a dry run)."""
+        """Returns how many PRs were opened (or would be, in a dry run). For a private repo,
+        everything that reaches the report is cut down to what is safe to show publicly."""
+        if not self.cfg.is_private(repo):
+            return self._run_repo(repo, report, dry_run=dry_run, budget=budget, local_dir=local_dir)
+        label = self.cfg.private_label(repo)
+        n_prs, n_report, n_err = len(report.prs), len(report.report_only), len(report.errors)
+        try:
+            return self._run_repo(repo, report, dry_run=dry_run, budget=budget, local_dir=local_dir)
+        except Exception:
+            report.errors.append(f"{label}: the run failed (details hidden for a private repo)")
+            return 0
+        finally:
+            for plan in report.prs[n_prs:]:
+                plan.private_label = label
+            report.private_report_only += len(report.report_only) - n_report
+            del report.report_only[n_report:]
+            hidden = len(report.errors) - n_err
+            if hidden > 0 and not report.errors[-1].startswith(label):
+                del report.errors[n_err:]
+                report.errors.append(f"{label}: {hidden} error(s) (details hidden)")
+
+    def _run_repo(
+        self,
+        repo: str,
+        report: RunReport,
+        *,
+        dry_run: bool,
+        budget: int,
+        local_dir: Path | None = None,
+    ) -> int:
         with tempfile.TemporaryDirectory(dir=self.workdir) as tmp:
             repo_dir = local_dir or Path(tmp) / "repo"
             if local_dir is None:
@@ -461,6 +523,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="work on a local folder instead of GitHub: commits on a local branch, no push",
     )
+    ap.add_argument(
+        "--skip-unchanged",
+        type=float,
+        metavar="HOURS",
+        help="skip repos with no new commits in this many hours (the daily schedule uses 25)",
+    )
     ap.add_argument("--out", default="runs")
     args = ap.parse_args(argv)
 
@@ -481,22 +549,31 @@ def main(argv: list[str] | None = None) -> int:
             local_dir=args.local.resolve(),
         )
     else:
-        repos = args.repo or cfg.repos
+        repos = args.repo or (cfg.repos + cfg.private_repos)
         not_allowed = [r for r in repos if not cfg.allows(r)]
         if not_allowed:
-            print(f"Not in janitor.toml's repos list, refusing: {', '.join(not_allowed)}")
+            print(f"{len(not_allowed)} repo(s) aren't allowed (not in janitor.toml or the secret)")
             return 2
         if not repos:
-            print("No repos in janitor.toml, so there is nothing to do.")
+            print("No repos in janitor.toml or JANITOR_PRIVATE_REPOS, so there is nothing to do.")
             return 0
         from janitor.github import GitHub
 
         janitor = Janitor(cfg, gh=GitHub(), call=call)
         budget = cfg.max_prs
+        since = None
+        if args.skip_unchanged:
+            since = (datetime.now(UTC) - timedelta(hours=args.skip_unchanged)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
         for repo in repos:
+            if since and not janitor.gh.has_commits_since(repo, since):
+                # Nothing changed since the last daily run, so no Claude calls are spent on it.
+                report.unchanged.append(cfg.private_label(repo) if cfg.is_private(repo) else repo)
+                continue
             try:
                 budget -= janitor.run_repo(repo, report, dry_run=args.dry_run, budget=budget)
-            except Exception as e:
+            except Exception as e:  # run_repo already hides private repos' errors
                 report.errors.append(f"{repo}: {e}")
 
     out = Path(args.out)

@@ -57,6 +57,10 @@ class GitHub:
     def default_branch(self, repo: str) -> str:
         return self._req("GET", f"/repos/{repo}")["default_branch"]
 
+    def has_commits_since(self, repo: str, since_iso: str) -> bool:
+        """True if the default branch got any commit after since_iso (one cheap API call)."""
+        return bool(self._req("GET", f"/repos/{repo}/commits?since={since_iso}&per_page=1"))
+
     def open_bot_prs(self, repo: str) -> list[dict]:
         prs = self._req("GET", f"/repos/{repo}/pulls?state=open&per_page=100")
         return [p for p in prs if p["head"]["ref"].startswith("janitor/")]

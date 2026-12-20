@@ -20,9 +20,24 @@ class Config:
     bot_name: str = "janitor bot"
     bot_email: str = "repo-janitor@users.invalid"
     co_author: str = "Claude <noreply@anthropic.com>"
+    # Private repos come from the JANITOR_PRIVATE_REPOS secret, never from this public file.
+    private_repos: list[str] = field(default_factory=list)
 
     def allows(self, repo: str) -> bool:
-        return repo.lower() in {r.lower() for r in self.repos}
+        return repo.lower() in {r.lower() for r in self.repos + self.private_repos}
+
+    def is_private(self, repo: str) -> bool:
+        return repo.lower() in {r.lower() for r in self.private_repos}
+
+    def private_label(self, repo: str) -> str:
+        names = [r.lower() for r in self.private_repos]
+        return f"private repo {names.index(repo.lower()) + 1}"
+
+
+def parse_repo_list(text: str) -> list[str]:
+    """One owner/name per line (commas also work). One per line lets GitHub hide each name
+    in the logs, because it masks every line of a multi-line secret."""
+    return [r.strip() for r in text.replace(",", "\n").splitlines() if r.strip()]
 
 
 def load_config(path: str | Path = "janitor.toml") -> Config:
@@ -34,4 +49,5 @@ def load_config(path: str | Path = "janitor.toml") -> Config:
         raise ValueError(f"unknown checks in config: {unknown}")
     cfg.bot_name = os.environ.get("JANITOR_BOT_NAME") or cfg.bot_name
     cfg.bot_email = os.environ.get("JANITOR_BOT_EMAIL") or cfg.bot_email
+    cfg.private_repos = parse_repo_list(os.environ.get("JANITOR_PRIVATE_REPOS", ""))
     return cfg
