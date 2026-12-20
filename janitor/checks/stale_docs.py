@@ -10,6 +10,7 @@ Two passes:
 from __future__ import annotations
 
 import re
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -120,25 +121,50 @@ def code_text(repo: Path) -> str:
     return "\n".join(chunks)
 
 
-def _exists(token: str, doc: Path, repo: Path, names: set[str] | None = None) -> bool:
+def _exists(
+    token: str,
+    doc: Path,
+    repo: Path,
+    names: set[str] | None = None,
+    paths: set[str] | None = None,
+) -> bool:
     token = token.strip().removeprefix("./")
-    if names is not None and "/" not in token.rstrip("/") and token.rstrip("/") in names:
+    bare = token.rstrip("/")
+    if names is not None and "/" not in bare and bare in names:
         return True  # a bare file name like `run_round.py` may live in any folder
     if token.startswith(("http://", "https://", "mailto:", "/", "~", "$")):
         return True
-    for base in (doc.parent, repo):
+    # Relative to the doc's folder or any folder above it, up to the repo root.
+    base = doc.parent
+    while True:
         if (base / token).exists():
+            return True
+        if base == repo or repo not in base.parents:
+            break
+        base = base.parent
+    # Docs often write paths from a project folder (Unity: Assets/_Project/...), so accept
+    # any real path that ends with the one written.
+    if paths is not None and any(p == bare or p.endswith("/" + bare) for p in paths):
+        return True
+    # Ignored by git (Unity's Library/, Temp/, Logs/): right to mention, never checked in.
+    for candidate in (bare, bare + "/", bare + "/x"):  # a dir pattern needs a path inside
+        proc = subprocess.run(
+            ["git", "check-ignore", "-q", "--no-index", candidate], cwd=repo, capture_output=True
+        )
+        if proc.returncode == 0:
             return True
     return False
 
 
 def scan(repo: Path, python: bool = True) -> list[Finding]:
     code = code_text(repo)
-    names = {
-        p.name
+    all_paths = [
+        p
         for p in repo.rglob("*")
         if not any(part in SKIP_DIRS for part in p.relative_to(repo).parts)
-    }
+    ]
+    names = {p.name for p in all_paths}
+    paths = {p.relative_to(repo).as_posix() for p in all_paths}
     findings: list[Finding] = []
     seen: set[tuple[str, str]] = set()
 
@@ -169,14 +195,14 @@ def scan(repo: Path, python: bool = True) -> list[Finding]:
                 continue
             for target in LINK.findall(line):
                 if not target.startswith(("http", "mailto:", "#")) and not _exists(
-                    target, doc, repo
+                    target, doc, repo, paths=paths
                 ):
                     add(doc_rel, line_no, target, f"links to `{target}`, which doesn't exist")
             spans = CODE_SPAN.findall(line) if not in_fence else []
             for span in spans:
                 span = span.strip()
                 if FILE_LIKE.match(span) or DIR_LIKE.match(span):
-                    if not _exists(span, doc, repo, names):
+                    if not _exists(span, doc, repo, names, paths):
                         add(doc_rel, line_no, span, f"names `{span}`, which doesn't exist")
                     continue
                 call = CALL.match(span) if python else None  # `name()` lookup is Python-only

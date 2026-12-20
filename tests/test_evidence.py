@@ -61,3 +61,9 @@ def test_deletion_proof(tmp_path):
     proof = deletion_proof(tmp_path, gone)
     assert not proof.passed and "old_api still named in README.md" in proof.detail
     assert deletion_proof(tmp_path, [gone[1]]).passed
+
+
+def test_findings_over_the_cap_are_not_new():
+    a, b = f("v1", msg="unused function 'a'"), f("v2", msg="unused function 'b'")
+    ev = compare([a], [b], known=[b])
+    assert not ev.new and [x.id for x in ev.gone] == ["v1"]

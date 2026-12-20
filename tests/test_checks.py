@@ -169,3 +169,19 @@ def test_repo_excludes_respected(tmp_path):
     write(tmp_path, "src/b.py", "import os\n")
     paths = {f.path for f in find_issues(tmp_path, "dead-code", None, {})}
     assert paths == {"src/b.py"}
+
+
+def test_stale_docs_accepts_project_relative_and_ignored_paths(tmp_path):
+    import subprocess
+
+    write(tmp_path, "Assets/_Project/Scripts/Net/GlorpNet.cs", "class GlorpNet {}\n")
+    write(tmp_path, "Assets/_Project/UI/HUD.md", "See `Scripts/Net/GlorpNet.cs`.\n")
+    write(tmp_path, ".gitignore", "Library/\n")
+    write(
+        tmp_path,
+        "README.md",
+        "Wraps `Scripts/Net/GlorpNet.cs`. Unity makes `Library/`.\nGone: `Scripts/Net/Old.cs`.\n",
+    )
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    msgs = [f.message for f in stale_docs.scan(tmp_path, python=False)]
+    assert msgs == ["names `Scripts/Net/Old.cs`, which doesn't exist"]

@@ -80,7 +80,7 @@ class Evidence:
             lines.append(f"- New problems the change created: {len(self.new)}")
             lines += [f"  - {f.short()}" for f in self.new[:10]]
         if self.agent_only:
-            lines.append(f"- Checked by reviewbot only: {len(self.agent_only)} README claim(s)")
+            lines.append(f"- Checked by reviewbot only: {len(self.agent_only)} AI finding(s)")
         lines += [f"- {e.name}: {e.detail}" for e in self.extra]
         lines.append(f"- Tests before: {self.tests_before or 'not run'}")
         lines.append(f"- Tests after: {self.tests_after or 'not run'}")
@@ -120,6 +120,7 @@ def compare(
     before: Iterable[Finding],
     after: Iterable[Finding],
     skipped_ids: Iterable[str] = (),
+    known: Iterable[Finding] = (),
 ) -> Evidence:
     before = list(before)
     after = list(after)
@@ -138,7 +139,7 @@ def compare(
             (ev.left_on_purpose if f.id in skipped else ev.still_there).append(f)
         else:
             ev.gone.append(f)
-    before_keys = Counter(key(f) for f in before)
+    before_keys = Counter(key(f) for f in [*before, *known])
     for f in after_testable:
         k = key(f)
         if before_keys[k] > 0:

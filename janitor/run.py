@@ -41,6 +41,7 @@ class PRPlan:
     approved: bool | None = None
     rounds: list[dict] = field(default_factory=list)
     private_label: str = ""  # set for private repos: shown instead of any detail
+    known: list[Finding] = field(default_factory=list)  # found but over the per-PR cap
 
     def public_view(self) -> PRPlan:
         """What may appear in public logs and files. For a private repo: the fix type, the
@@ -247,10 +248,13 @@ class Janitor:
                 report.errors.append(f"{repo} {check}: {e}")
                 continue
             report.report_only += [f for f in found if not f.fixable]
-            fixable = [f for f in found if f.fixable][:MAX_FINDINGS_PER_PR]
+            all_fixable = [f for f in found if f.fixable]
+            fixable = all_fixable[:MAX_FINDINGS_PER_PR]
             if not fixable:
                 continue
             plan = PRPlan(repo=repo, check=check, findings=fixable)
+            # Findings past the per-PR cap aren't fixed this time, but they aren't "new" either.
+            plan.known = all_fixable[MAX_FINDINGS_PER_PR:]
             if check in open_checks:
                 plan.status, plan.note = "skipped", "a janitor PR for this is already open"
             plans.append(plan)
@@ -309,7 +313,9 @@ class Janitor:
         """Re-run the same plain check (no AI) and compare with what it found before."""
         after = find_issues(repo_dir, plan.check, None, {})
         skipped = [s["id"] for s in fix.skipped] if fix else []
-        ev = evidence.compare(plan.findings, [f for f in after if f.fixable], skipped)
+        ev = evidence.compare(
+            plan.findings, [f for f in after if f.fixable], skipped, known=plan.known
+        )
         ev.tests_before = self.baseline.summary
         ev.tests_after = tests.summary
         ev.tests_ok = tests.ok or not self.baseline.ok
