@@ -43,6 +43,16 @@ More ideas borrowed from pstack:
 | `fix: stale-docs` | A script (files, functions and flags the docs name that don't exist) and an agent (README claims that don't match the code) | Docs only |
 | `fix: dead-code` | [ruff](https://github.com/astral-sh/ruff) (unused imports and variables, fixed without AI) and [vulture](https://github.com/jendrikseipp/vulture) (unused functions and classes) | Python files |
 
+## Runs so far
+
+| Date | Repos checked | PRs opened | Result |
+| --- | --- | --- | --- |
+| Dec 20, 2026 | agent-trading-desk | [#1: unsafe XML parsing](https://github.com/joshtopher/agent-trading-desk/pull/1) (`fix: security`) | bot-approved, merged by me |
+
+The first run took about two minutes. The fix swapped Python's XML parser for `defusedxml` in the
+Congress data reader. A practice run on all four repos found nothing else after false alarms
+were cut.
+
 ## Guardrails
 
 - Only repos listed in `janitor.toml` and covered by the janitor bot app are touched.
