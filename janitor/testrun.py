@@ -47,7 +47,7 @@ def upgrade_packages(repo: Path, packages: list[str]) -> None:
 def run_tests(repo: Path) -> TestResult:
     data = _pyproject(repo)
     if not data:
-        return TestResult(ok=True, ran=False, summary="no pyproject.toml, so no tests were run")
+        return TestResult(ok=True, ran=False, summary="no Python tests set up, so none were run")
     sync = ["uv", "sync", "--all-groups"]
     if (repo / "uv.lock").exists():
         sync.append("--frozen")

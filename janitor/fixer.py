@@ -68,6 +68,7 @@ def build_prompt(check: str, findings: Sequence[Finding], feedback: str | None =
         "Rules for every fix:\n"
         "- Change only what these findings need. No reformatting, renames or other cleanups.\n"
         "- Never edit anything under .github/.\n"
+        "- Edit existing files only. Don't add, delete or rename files.\n"
         "- Keep the repo's existing style.\n\n"
         f"Findings:\n{lines}\n\n"
         "Done means: when the bot re-runs the same check, none of these findings show up except "

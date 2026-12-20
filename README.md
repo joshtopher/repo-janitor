@@ -79,6 +79,15 @@ were cut.
 Runs every day, and on demand from the Actions tab. The daily run skips repos with no new
 commits since the day before, so quiet days cost no Claude calls. A manual run checks every repo.
 
+### Repos that aren't Python
+
+The plain tools (pip-audit, bandit, ruff, vulture) only know Python. For any other repo, such as
+a Unity C# game, the bot skips them and goes straight to an AI check: an agent with read-only
+tools looks for security problems and unused code, with Unity rules (engine callbacks, methods
+wired up in scenes or prefabs, serialized fields are never "unused"). The fixer, file guards,
+deletion proof and reviewbot work the same. Fixes only edit existing files, so Unity's `.meta`
+files never get out of step. The clone skips Git LFS files, since art and audio aren't checked.
+
 ### Private repos
 
 This repo is public, so its logs and run files are public too. Private repos never go in

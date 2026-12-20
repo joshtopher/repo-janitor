@@ -3,23 +3,46 @@
 from __future__ import annotations
 
 import base64
+import os
 import subprocess
 from pathlib import Path
 
 from janitor.proc import SKIP_DIRS
 
 DOC_SUFFIXES = {".md", ".rst", ".txt"}
+CODE_SUFFIXES = {
+    ".py",
+    ".cs",
+    ".js",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".go",
+    ".rs",
+    ".java",
+    ".kt",
+    ".swift",
+    ".c",
+    ".cc",
+    ".cpp",
+    ".h",
+    ".hpp",
+    ".gd",
+    ".lua",
+    ".rb",
+    ".php",
+}
 DEP_FILES = {"pyproject.toml", "uv.lock", "setup.cfg", "setup.py"}
 
 # Which changed files each fix type may keep. Anything else is reverted before commit.
 ALLOWED = {
     "security": lambda p: (
-        p.suffix == ".py"
+        p.suffix in CODE_SUFFIXES
         or p.name in DEP_FILES
         or (p.name.startswith("requirements") and p.suffix == ".txt")
     ),
     "stale-docs": lambda p: p.suffix in DOC_SUFFIXES and not p.name.startswith("requirements"),
-    "dead-code": lambda p: p.suffix == ".py",
+    "dead-code": lambda p: p.suffix in CODE_SUFFIXES,
 }
 
 
@@ -48,11 +71,14 @@ def _auth(token: str | None) -> list[str]:
 
 
 def clone(url: str, dest: Path, token: str | None = None) -> None:
+    # Latest commit only, and no Git LFS files (game art, audio): checks read code and docs.
+    env = {**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"}
     proc = subprocess.run(
-        ["git", *_auth(token), "clone", "-q", url, str(dest)],
+        ["git", *_auth(token), "clone", "-q", "--depth", "1", url, str(dest)],
         capture_output=True,
         text=True,
         check=False,
+        env=env,
     )
     if proc.returncode != 0:
         raise RuntimeError("git clone failed (check the token can read this repo)")
@@ -63,12 +89,16 @@ def new_branch(repo: Path, name: str) -> None:
 
 
 def changed_files(repo: Path) -> list[str]:
+    return [path for _, path in _status(repo)]
+
+
+def _status(repo: Path) -> list[tuple[str, str]]:
     out = []
     for line in git(repo, "status", "--porcelain", "--untracked-files=normal").splitlines():
-        path = line[3:].strip().strip('"')
+        code, path = line[:2], line[3:].strip().strip('"')
         if " -> " in path:
             path = path.split(" -> ", 1)[1]
-        out.append(path)
+        out.append((code, path))
     return out
 
 
@@ -85,24 +115,34 @@ def keep_allowed(
     def allowed(p: Path) -> bool:
         if not rule(p):
             return False
-        if finding_paths is None or p.suffix != ".py":
+        if finding_paths is None or p.suffix not in CODE_SUFFIXES:
             return True
         return p.as_posix() in finding_paths
 
     kept, dropped = [], []
-    for rel in changed_files(repo):
+    for code, rel in _status(repo):
         path = Path(rel)
-        blocked = path.parts[:1] == (".github",) or any(p in SKIP_DIRS for p in path.parts)
+        # Fixes edit existing files only. New, deleted or renamed files are undone: in Unity
+        # each file has a .meta twin, and a lone add or delete breaks the project.
+        reshaped = "?" in code or "D" in code or "R" in code
+        if reshaped and path.name in DEP_FILES and check == "security":
+            reshaped = False  # a lock file may be created by the dependency update
+        blocked = (
+            reshaped or path.parts[:1] == (".github",) or any(p in SKIP_DIRS for p in path.parts)
+        )
         if not blocked and allowed(path):
             kept.append(rel)
             continue
         dropped.append(rel)
         tracked = git(repo, "ls-files", "--error-unmatch", rel, check=False).strip()
         if tracked:
-            git(repo, "checkout", "-q", "--", rel)
+            git(repo, "checkout", "-q", "HEAD", "--", rel)
         elif (repo / rel).is_file() and not any(p in SKIP_DIRS for p in path.parts):
             (repo / rel).unlink()
-    return kept, [d for d in dropped if not any(p in SKIP_DIRS for p in Path(d).parts)]
+    # Folders (tool caches and the like) are dropped silently; only real files are reported.
+    return kept, [
+        d for d in dropped if not d.endswith("/") and not any(p in SKIP_DIRS for p in Path(d).parts)
+    ]
 
 
 def commit(

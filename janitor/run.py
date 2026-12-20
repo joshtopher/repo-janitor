@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from janitor import evidence, fixer, gitops, testrun
-from janitor.checks import dead_code, security, stale_docs
+from janitor.checks import agentic, dead_code, security, stale_docs
 from janitor.config import Config, load_config
 from janitor.findings import Finding
 from janitor.proc import is_excluded, repo_excludes
@@ -141,12 +141,16 @@ class RunReport:
 def find_issues(
     repo_dir: Path, check: str, call: Callable[..., Any] | None, agent_kwargs: dict
 ) -> list[Finding]:
-    if check == "security":
+    python = agentic.is_python_repo(repo_dir)
+    if check == "stale-docs":
+        found = stale_docs.find(repo_dir, call, python=python, **agent_kwargs)
+    elif not python:
+        # No language tools for this repo yet: go straight to the AI check.
+        found = agentic.find(repo_dir, check, call, **agent_kwargs)
+    elif check == "security":
         found = security.find(repo_dir)
     elif check == "dead-code":
         found = dead_code.find(repo_dir)
-    elif check == "stale-docs":
-        found = stale_docs.find(repo_dir, call, **agent_kwargs)
     else:
         raise ValueError(check)
     skip = repo_excludes(repo_dir)
@@ -310,7 +314,9 @@ class Janitor:
         ev.tests_after = tests.summary
         ev.tests_ok = tests.ok or not self.baseline.ok
         if plan.check == "dead-code":
-            proof = evidence.deletion_proof(repo_dir, ev.gone)
+            # Agent findings can't be re-detected, so prove every one the fixer didn't skip.
+            removed = ev.gone + [f for f in ev.agent_only if f.id not in skipped]
+            proof = evidence.deletion_proof(repo_dir, removed)
             if proof is not None:
                 ev.extra.append(proof)
         return ev

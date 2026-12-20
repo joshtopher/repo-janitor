@@ -132,7 +132,7 @@ def _exists(token: str, doc: Path, repo: Path, names: set[str] | None = None) ->
     return False
 
 
-def scan(repo: Path) -> list[Finding]:
+def scan(repo: Path, python: bool = True) -> list[Finding]:
     code = code_text(repo)
     names = {
         p.name
@@ -179,7 +179,7 @@ def scan(repo: Path) -> list[Finding]:
                     if not _exists(span, doc, repo, names):
                         add(doc_rel, line_no, span, f"names `{span}`, which doesn't exist")
                     continue
-                call = CALL.match(span)
+                call = CALL.match(span) if python else None  # `name()` lookup is Python-only
                 if call:
                     name = call.group(1).split(".")[-1]
                     if not re.search(rf"\b(def|class)\s+{re.escape(name)}\b", code):
@@ -226,8 +226,10 @@ def agent_claims(repo: Path, call: Callable[..., Any], **agent_kwargs: Any) -> l
     return out
 
 
-def find(repo: Path, call: Callable[..., Any] | None = None, **agent_kwargs: Any) -> list[Finding]:
-    findings = scan(repo)
+def find(
+    repo: Path, call: Callable[..., Any] | None = None, python: bool = True, **agent_kwargs: Any
+) -> list[Finding]:
+    findings = scan(repo, python)
     if call is not None and doc_files(repo):
         findings += agent_claims(repo, call, **agent_kwargs)
     return findings

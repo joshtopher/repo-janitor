@@ -124,9 +124,10 @@ def compare(
     before = list(before)
     after = list(after)
     skipped = set(skipped_ids)
-    agent_only = [f for f in before if f.tool == "docs agent"]
-    testable = [f for f in before if f.tool != "docs agent"]
-    after_testable = [f for f in after if f.tool != "docs agent"]
+    # Findings an agent made can't be re-tested by plain code; reviewbot judges those.
+    agent_only = [f for f in before if f.tool.endswith("agent")]
+    testable = [f for f in before if not f.tool.endswith("agent")]
+    after_testable = [f for f in after if not f.tool.endswith("agent")]
 
     remaining = Counter(key(f) for f in after_testable)
     ev = Evidence(checked=len(testable), agent_only=agent_only)
