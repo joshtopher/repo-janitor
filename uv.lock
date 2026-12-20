@@ -269,7 +269,7 @@ source = { git = "https://github.com/joshtopher/agent-toolkit?subdirectory=packa
 [[package]]
 name = "jf-reviewbot"
 version = "0.3.0"
-source = { git = "https://github.com/joshtopher/reviewbot?rev=629b2fd6eb901cf45350b466959b0bba0e4d9962#629b2fd6eb901cf45350b466959b0bba0e4d9962" }
+source = { git = "https://github.com/joshtopher/reviewbot?rev=017a4e00bd6c5012d682ff37260c5b97a6d656df#017a4e00bd6c5012d682ff37260c5b97a6d656df" }
 dependencies = [
     { name = "jf-agentcall" },
 ]
@@ -627,7 +627,7 @@ dev = [
 requires-dist = [
     { name = "bandit", specifier = ">=1.7" },
     { name = "jf-agentcall", git = "https://github.com/joshtopher/agent-toolkit?subdirectory=packages%2Fagentcall&rev=4ec8cc237572c4e3f063d6335e9ea9b2244e4ebd" },
-    { name = "jf-reviewbot", git = "https://github.com/joshtopher/reviewbot?rev=629b2fd6eb901cf45350b466959b0bba0e4d9962" },
+    { name = "jf-reviewbot", git = "https://github.com/joshtopher/reviewbot?rev=017a4e00bd6c5012d682ff37260c5b97a6d656df" },
     { name = "pip-audit", specifier = ">=2.7" },
     { name = "ruff", specifier = ">=0.6" },
     { name = "vulture", specifier = ">=2.11" },
