@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -85,6 +86,16 @@ class RunReport:
                 lines.append(f"| {p.repo} | {p.check} | {len(p.findings)} | {result} |")
         else:
             lines.append("Nothing to fix.")
+        reasons = Counter(
+            r["reason"] for p in self.prs for r in p.rounds if not r["approved"] and r["reason"]
+        )
+        if reasons:
+            # A reason that keeps coming back is a candidate for a plain check.
+            lines += [
+                "",
+                "**Review reasons this run:** "
+                + ", ".join(f"{k} ({v})" for k, v in reasons.most_common()),
+            ]
         if self.report_only:
             lines += ["", "**Look at these yourself (never put in a PR):**", ""]
             lines += [f"- {f.short()}" for f in self.report_only]
@@ -114,6 +125,24 @@ def report_text(plan: PRPlan, fix: fixer.FixResult | None, measured: evidence.Ev
             parts += ["Skipped on purpose:"] + [f"- {s['id']}: {s['why']}" for s in fix.skipped]
     parts += ["", measured.markdown()]
     return "\n".join(parts)
+
+
+RETHINK = (
+    "This is the second rejection in a row for the same reason, so trying the same fix again "
+    "probably won't work. First check the assumption behind it: is the finding itself wrong "
+    "(a false alarm, or code that is used after all)? If so, undo that part and skip the finding "
+    "with the reason. Otherwise fix it a different way."
+)
+
+
+def review_feedback(verdict, previous_reason: str | None) -> str:
+    """What the fixer is told after a rejection: the must-fix items only, not the nitpicks."""
+    items = [f.issue for f in verdict.must_fix]
+    body = "\n".join(f"- {i}" for i in items) if items else verdict.notes
+    text = f"Rejected for: {verdict.reason}.\nMust fix:\n{body}"
+    if previous_reason is not None and previous_reason == verdict.reason:
+        text = f"{RETHINK}\n\n{text}"
+    return text
 
 
 def pr_body(plan: PRPlan, fix: fixer.FixResult | None, measured: evidence.Evidence) -> str:
@@ -210,7 +239,7 @@ class Janitor:
         self, repo_dir: Path, plan: PRPlan, message: str, fix: fixer.FixResult | None
     ) -> tuple[str, testrun.TestResult]:
         """Keep allowed edits, run tests, commit. Status: committed, dropped or unchanged."""
-        kept, dropped = gitops.keep_allowed(repo_dir, plan.check)
+        kept, dropped = gitops.keep_allowed(repo_dir, plan.check, _paths(plan))
         if dropped:
             plan.note = f"reverted edits outside this fix type: {', '.join(dropped[:5])}"
         if plan.check == "security" and "pyproject.toml" in kept:
@@ -218,10 +247,10 @@ class Janitor:
                 return "dropped", testrun.TestResult(
                     ok=False, ran=False, summary="uv couldn't update uv.lock"
                 )
-            kept, _ = gitops.keep_allowed(repo_dir, plan.check)
+            kept, _ = gitops.keep_allowed(repo_dir, plan.check, _paths(plan))
         tests = testrun.run_tests(repo_dir)
         # uv sync may create files (.venv, a refreshed lock); keep only allowed ones again.
-        kept, _ = gitops.keep_allowed(repo_dir, plan.check)
+        kept, _ = gitops.keep_allowed(repo_dir, plan.check, _paths(plan))
         # A fix that breaks passing tests is dropped. If the tests were already failing
         # before, keep it: reviewbot sees both results and decides.
         if not tests.ok and self.baseline.ok:
@@ -243,6 +272,10 @@ class Janitor:
         ev.tests_before = self.baseline.summary
         ev.tests_after = tests.summary
         ev.tests_ok = tests.ok or not self.baseline.ok
+        if plan.check == "dead-code":
+            proof = evidence.deletion_proof(repo_dir, ev.gone)
+            if proof is not None:
+                ev.extra.append(proof)
         return ev
 
     def review_loop(
@@ -256,6 +289,7 @@ class Janitor:
         measured: evidence.Evidence,
         pr_number: int | None,
     ) -> None:
+        previous_reason = None
         for round_no in range(1, self.cfg.review_rounds + 1):
             diff = gitops.diff_from(repo_dir, base)
             kwargs = dict(self.agent_kwargs)
@@ -274,20 +308,25 @@ class Janitor:
                     "approved": verdict.approved,
                     "reason": verdict.reason,
                     "notes": verdict.notes,
+                    "findings": [[f.severity, f.issue] for f in verdict.findings],
                     "evidence": measured.markdown(),
                 }
             )
             if pr_number is not None:
                 head = "approved" if verdict.approved else f"changes needed (`{verdict.reason}`)"
+                listed = "".join(f"\n- **{f.severity}:** {f.issue}" for f in verdict.findings)
                 self.gh.comment(
-                    repo, pr_number, f"**reviewbot, round {round_no}: {head}**\n\n{verdict.notes}"
+                    repo,
+                    pr_number,
+                    f"**reviewbot, round {round_no}: {head}**\n\n{verdict.notes}{listed}",
                 )
             if verdict.approved:
                 plan.approved = True
                 return
             if round_no == self.cfg.review_rounds:
                 break
-            feedback = f"Reason: {verdict.reason}. {verdict.notes}"
+            feedback = review_feedback(verdict, previous_reason)
+            previous_reason = verdict.reason
             fix = fixer.fix(
                 repo_dir,
                 plan.check,
@@ -379,6 +418,10 @@ class Janitor:
                         repo, number, ["bot-approved" if plan.approved else "needs-you"]
                     )
             return opened
+
+
+def _paths(plan: PRPlan) -> set[str]:
+    return {f.path for f in plan.findings}
 
 
 def _fixed_by_lock(repo_dir: Path, finding: Finding) -> bool:

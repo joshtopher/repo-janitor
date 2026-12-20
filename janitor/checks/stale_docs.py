@@ -87,7 +87,9 @@ Read README.md (and other Markdown docs if there are a few), then read the code 
 List only claims that are clearly wrong today: a function, file, command, flag, setting,
 default value or behavior that the code no longer has or does differently.
 Do not list style problems, missing docs, or things you are unsure about. An empty list is fine.
-Give the doc file path relative to the repo root and the line number of the claim."""
+Give the doc file path relative to the repo root and the line number of the claim.
+Done means: each listed claim names its doc file and line, and says what the code does instead,
+pointing to the file that shows it."""
 
 
 def doc_files(repo: Path) -> list[Path]:

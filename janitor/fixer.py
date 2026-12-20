@@ -69,7 +69,10 @@ def build_prompt(check: str, findings: Sequence[Finding], feedback: str | None =
         "- Change only what these findings need. No reformatting, renames or other cleanups.\n"
         "- Never edit anything under .github/.\n"
         "- Keep the repo's existing style.\n\n"
-        f"Findings:\n{lines}\n"
+        f"Findings:\n{lines}\n\n"
+        "Done means: when the bot re-runs the same check, none of these findings show up except "
+        "ones you skipped with a reason, nothing new shows up, and the repo's tests still pass. "
+        "The bot measures this itself, so your report alone doesn't count.\n"
     )
     if feedback:
         prompt += (

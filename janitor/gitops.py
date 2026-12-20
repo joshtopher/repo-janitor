@@ -72,9 +72,23 @@ def changed_files(repo: Path) -> list[str]:
     return out
 
 
-def keep_allowed(repo: Path, check: str) -> tuple[list[str], list[str]]:
-    """Revert or delete every changed file this fix type may not touch. Returns (kept, dropped)."""
-    allowed = ALLOWED[check]
+def keep_allowed(
+    repo: Path, check: str, finding_paths: set[str] | None = None
+) -> tuple[list[str], list[str]]:
+    """Revert or delete every changed file this fix type may not touch. Returns (kept, dropped).
+
+    With finding_paths, code edits must also stay in files that had a finding. That rule is a
+    reviewer's most likely repeat complaint ("unrelated changes") turned into a plain check.
+    """
+    rule = ALLOWED[check]
+
+    def allowed(p: Path) -> bool:
+        if not rule(p):
+            return False
+        if finding_paths is None or p.suffix != ".py":
+            return True
+        return p.as_posix() in finding_paths
+
     kept, dropped = [], []
     for rel in changed_files(repo):
         path = Path(rel)

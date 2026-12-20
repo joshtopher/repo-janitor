@@ -22,6 +22,7 @@ def make_repo(root: Path) -> Path:
         encoding="utf-8",
     )
     (repo / "README.md").write_text("Call `main()` or `gone()`.\n", encoding="utf-8")
+    (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
     (repo / ".github" / "workflows").mkdir(parents=True)
     (repo / ".github" / "workflows" / "ci.yml").write_text("name: ci\n", encoding="utf-8")
     sh(repo.parent, "init", "-q", "-b", "main", str(repo))
@@ -54,8 +55,9 @@ class FakeAgent:
             if "review" in prompt:
                 text = text.replace("def main():", "def main():  # entry point")
             core.write_text(text)
-            # A fixer must never touch workflows; the bot reverts it.
+            # A fixer must never touch workflows, or code files without a finding; both reverted.
             (repo / ".github" / "workflows" / "ci.yml").write_text("name: hacked\n")
+            (repo / "pkg" / "__init__.py").write_text("x = 1\n")
             keep = re.findall(r"\[(\S+)\] [^\n]*unused function 'main'", prompt)
             skipped = [{"id": i, "why": "entry point"} for i in keep]
             return Result({"summary": "Removed old_helper.", "fixed": ["x"], "skipped": skipped})
@@ -130,6 +132,7 @@ def test_full_run_on_local_repo(tmp_path, monkeypatch):
     assert ("dead-code check re-run on the branch", True) in reviewer.seen[1][1]
     assert all(not seen[2] for seen in reviewer.seen)  # second reviewer only for security
     assert "What the bot measured" in gh.prs[1][3]
+    assert ("removed names are used nowhere", True) in reviewer.seen[1][1]
 
     # Docs PR touched only the README; the workflow file was never changed.
     files = sh(repo, "diff", "--name-only", "main", docs_branch(gh, 0)).split()

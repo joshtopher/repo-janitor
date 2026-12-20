@@ -1,6 +1,6 @@
 from reviewbot import EVIDENCE_FAILED, review
 
-from janitor.evidence import compare
+from janitor.evidence import compare, deletion_proof
 from janitor.findings import Finding
 
 
@@ -52,3 +52,12 @@ def test_reviewbot_rejects_unproven_fix_without_a_call():
         "diff", "report", reasons={"x": "y"}, evidence=ev.for_reviewbot("dead-code"), call=no_call
     )
     assert verdict.reason == EVIDENCE_FAILED and "1 still there" in verdict.notes
+
+
+def test_deletion_proof(tmp_path):
+    (tmp_path / "a.py").write_text("def kept():\n    pass\n")
+    (tmp_path / "README.md").write_text("Call `old_api()`.\n")
+    gone = [f("v1", msg="unused function 'old_api'"), f("v2", msg="unused function 'helper'")]
+    proof = deletion_proof(tmp_path, gone)
+    assert not proof.passed and "old_api still named in README.md" in proof.detail
+    assert deletion_proof(tmp_path, [gone[1]]).passed

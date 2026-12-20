@@ -17,7 +17,7 @@ janitor = "janitor.run:main"
 
 [tool.uv.sources]
 jf-agentcall = { git = "https://github.com/joshtopher/agent-toolkit", rev = "4ec8cc237572c4e3f063d6335e9ea9b2244e4ebd", subdirectory = "packages/agentcall" }
-jf-reviewbot = { git = "https://github.com/joshtopher/reviewbot", rev = "9a11f8f4b2836a7e24b86a918b42c8d8b2d7f083" }
+jf-reviewbot = { git = "https://github.com/joshtopher/reviewbot", rev = "629b2fd6eb901cf45350b466959b0bba0e4d9962" }
 
 [build-system]
 requires = ["hatchling"]

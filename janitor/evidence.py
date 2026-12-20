@@ -9,13 +9,16 @@ means reviewbot rejects the change without spending an agent call).
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from reviewbot import Evidence as ReviewEvidence
 
 from janitor.findings import Finding
+from janitor.proc import SKIP_DIRS
 
 
 def key(f: Finding) -> str:
@@ -36,6 +39,7 @@ class Evidence:
     tests_before: str = ""
     tests_after: str = ""
     tests_ok: bool = True
+    extra: list[ReviewEvidence] = field(default_factory=list)  # check-specific proof
 
     def for_reviewbot(self, check: str) -> list[ReviewEvidence]:
         out = []
@@ -59,7 +63,7 @@ class Evidence:
                 f"before: {self.tests_before or 'not run'}; after: {self.tests_after or 'not run'}",
             )
         )
-        return out
+        return out + self.extra
 
     def markdown(self) -> str:
         lines = [
@@ -77,9 +81,39 @@ class Evidence:
             lines += [f"  - {f.short()}" for f in self.new[:10]]
         if self.agent_only:
             lines.append(f"- Checked by reviewbot only: {len(self.agent_only)} README claim(s)")
+        lines += [f"- {e.name}: {e.detail}" for e in self.extra]
         lines.append(f"- Tests before: {self.tests_before or 'not run'}")
         lines.append(f"- Tests after: {self.tests_after or 'not run'}")
         return "\n".join(lines)
+
+
+REMOVED_NAME = re.compile(r"unused (?:function|class|method|property|variable) '([A-Za-z_]\w*)'")
+
+
+def deletion_proof(repo: Path, removed: Iterable[Finding]) -> ReviewEvidence | None:
+    """Search the whole repo for each removed name. Any hit means something may still use it."""
+    names = sorted({m.group(1) for f in removed if (m := REMOVED_NAME.search(f.message))})
+    if not names:
+        return None
+    hits: dict[str, list[str]] = {}
+    for path in repo.rglob("*"):
+        rel = path.relative_to(repo)
+        if not path.is_file() or any(p in SKIP_DIRS for p in rel.parts):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        for name in names:
+            if re.search(rf"\b{re.escape(name)}\b", text):
+                hits.setdefault(name, []).append(rel.as_posix())
+    if hits:
+        detail = "; ".join(
+            f"{n} still named in {', '.join(sorted(p)[:3])}" for n, p in hits.items()
+        )
+    else:
+        detail = f"no file names {', '.join(names)} any more"
+    return ReviewEvidence("removed names are used nowhere", not hits, detail)
 
 
 def compare(

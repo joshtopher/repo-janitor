@@ -39,6 +39,12 @@ INSTRUCTIONS = {
 }
 
 
+DONE = (
+    " The code below is a git diff. Approve only when it fixes the listed findings (or skips "
+    "them with a sound reason), changes nothing else, and keeps behavior the same."
+)
+
+
 def review_diff(
     check: str,
     diff: str,
@@ -56,10 +62,11 @@ def review_diff(
         code=diff,
         report=report,
         reasons=REASONS[check],
-        instructions=INSTRUCTIONS[check] + " The code below is a git diff.",
+        instructions=INSTRUCTIONS[check] + DONE,
         evidence=evidence,
         require_evidence=True,
         second_opinion=check == "security",
+        sorted_findings=True,
         label=f"janitor-review-{check}",
         **agent_kwargs,
     )

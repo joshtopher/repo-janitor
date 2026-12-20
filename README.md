@@ -24,6 +24,19 @@ never merges.
    pushes another commit, up to 3 rounds, measured again each time.
 9. The PR ends with `bot-approved`, or `needs-you` if reviewbot still has concerns.
 
+More ideas borrowed from pstack:
+
+- **Clear "done" lines:** each prompt says how the result will be checked, not step by step how
+  to do it.
+- **Sorted findings:** reviewbot marks each problem must fix, worth a look or minor. The fixer
+  only gets the must-fix ones, so rounds aren't spent on style.
+- **Rethink after two failures:** a second rejection for the same reason tells the fixer to
+  check whether the finding itself is wrong before trying again.
+- **Repeat complaints become checks:** code edits outside files with a finding are reverted
+  before review, and each run lists the review reasons it got so new repeats are easy to spot.
+- **Proof for deletions:** after removing dead code, the bot searches the repo for each removed
+  name and gives reviewbot the result.
+
 | Fix type | Found by | Fixer may change |
 | --- | --- | --- |
 | `fix: security` | [pip-audit](https://github.com/pypa/pip-audit) (packages with known holes), [bandit](https://github.com/PyCQA/bandit) (risky code) | Python files and dependency files |
