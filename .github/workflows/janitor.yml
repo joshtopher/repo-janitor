@@ -1,0 +1,73 @@
+name: janitor
+
+# Checks the repos in janitor.toml, opens fix PRs as "janitor bot" and has reviewbot review
+# them. PRs stay open for you; nothing is ever merged.
+
+on:
+  schedule:
+    - cron: "0 14 * * 1" # Mondays 14:00 UTC: 9 AM New York in winter
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: list the PRs it would open, open none, make no Claude calls"
+        type: boolean
+        default: true
+      repo:
+        description: "Only this repo (owner/name, must be in janitor.toml). Empty = all."
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: janitor
+  cancel-in-progress: false
+
+jobs:
+  janitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Get a token from the janitor bot app
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.JANITOR_APP_CLIENT_ID }}
+          private-key: ${{ secrets.JANITOR_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Commit as the bot
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          id=$(gh api "/users/${SLUG}%5Bbot%5D" --jq .id)
+          echo "JANITOR_BOT_EMAIL=${id}+${SLUG}[bot]@users.noreply.github.com" >> "$GITHUB_ENV"
+
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Install
+        run: uv sync --python 3.12 --no-dev
+
+      - name: Run
+        env:
+          JANITOR_TOKEN: ${{ steps.app.outputs.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '--dry-run' || '' }}
+          ONLY_REPO: ${{ inputs.repo }}
+        run: uv run janitor $DRY_RUN ${ONLY_REPO:+--repo "$ONLY_REPO"}
+
+      - name: Keep the run report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: janitor-run
+          path: runs/
+          if-no-files-found: ignore

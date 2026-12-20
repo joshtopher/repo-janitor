@@ -1,0 +1,438 @@
+"""repo-janitor: check repos, open one fix PR per fix type, have reviewbot review it until it
+passes (or give up and label it needs-you), and leave every PR open. Never merges."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from janitor import fixer, gitops, testrun
+from janitor.checks import dead_code, security, stale_docs
+from janitor.config import Config, load_config
+from janitor.findings import Finding
+from janitor.review import review_diff
+
+TITLES = {
+    "security": "Fix security findings",
+    "stale-docs": "Update stale docs",
+    "dead-code": "Remove dead code",
+}
+MAX_FINDINGS_PER_PR = 15
+
+
+@dataclass
+class PRPlan:
+    repo: str
+    check: str
+    findings: list[Finding]
+    status: str = "planned"  # planned, opened, dropped, skipped
+    note: str = ""
+    url: str = ""
+    approved: bool | None = None
+    rounds: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class RunReport:
+    started: str
+    dry_run: bool
+    prs: list[PRPlan] = field(default_factory=list)
+    report_only: list[Finding] = field(default_factory=list)  # leaked secrets and the like
+    errors: list[str] = field(default_factory=list)
+
+    def to_json(self) -> dict:
+        return {
+            "started": self.started,
+            "dry_run": self.dry_run,
+            "prs": [
+                {
+                    "repo": p.repo,
+                    "check": p.check,
+                    "status": p.status,
+                    "note": p.note,
+                    "url": p.url,
+                    "approved": p.approved,
+                    "rounds": p.rounds,
+                    "findings": [f.as_dict() for f in p.findings],
+                }
+                for p in self.prs
+            ],
+            "report_only": [f.as_dict() for f in self.report_only],
+            "errors": self.errors,
+        }
+
+    def markdown(self) -> str:
+        lines = [
+            f"## repo-janitor run, {self.started}" + (" (dry run)" if self.dry_run else ""),
+            "",
+        ]
+        if self.prs:
+            lines += ["| Repo | Fix type | Findings | Result |", "| --- | --- | --- | --- |"]
+            for p in self.prs:
+                result = p.url or p.status
+                if p.approved is not None:
+                    result += " (bot-approved)" if p.approved else " (needs-you)"
+                if p.note:
+                    result += f": {p.note}"
+                lines.append(f"| {p.repo} | {p.check} | {len(p.findings)} | {result} |")
+        else:
+            lines.append("Nothing to fix.")
+        if self.report_only:
+            lines += ["", "**Look at these yourself (never put in a PR):**", ""]
+            lines += [f"- {f.short()}" for f in self.report_only]
+        if self.errors:
+            lines += ["", "**Errors:**", ""] + [f"- {e}" for e in self.errors]
+        return "\n".join(lines) + "\n"
+
+
+def find_issues(
+    repo_dir: Path, check: str, call: Callable[..., Any] | None, agent_kwargs: dict
+) -> list[Finding]:
+    if check == "security":
+        return security.find(repo_dir)
+    if check == "dead-code":
+        return dead_code.find(repo_dir)
+    if check == "stale-docs":
+        return stale_docs.find(repo_dir, call, **agent_kwargs)
+    raise ValueError(check)
+
+
+def report_text(plan: PRPlan, fix: fixer.FixResult | None, tests: testrun.TestResult) -> str:
+    parts = ["Findings this change should fix:"]
+    parts += [f"- {f.short()}" for f in plan.findings]
+    if fix:
+        parts += ["", f"Fixer's summary: {fix.summary}"]
+        if fix.skipped:
+            parts += ["Skipped on purpose:"] + [f"- {s['id']}: {s['why']}" for s in fix.skipped]
+    parts += ["", f"Repo tests after the change: {tests.summary}"]
+    return "\n".join(parts)
+
+
+def pr_body(plan: PRPlan, fix: fixer.FixResult | None, tests: testrun.TestResult) -> str:
+    lines = [
+        f"repo-janitor found {len(plan.findings)} {plan.check} issue(s) and fixed what it safely "
+        "could. reviewbot reviews this PR below. It stays open for you: the bot never merges.",
+        "",
+        "### Found",
+        "",
+    ]
+    lines += [
+        f"- `{f.path}{':' + str(f.line) if f.line else ''}` {f.message} ({f.tool})"
+        for f in plan.findings
+    ]
+    if fix:
+        lines += ["", "### Changed", "", fix.summary]
+        if fix.skipped:
+            lines += ["", "### Left alone", ""]
+            lines += [f"- {s['id']}: {s['why']}" for s in fix.skipped]
+    lines += ["", f"**Tests:** {tests.summary}"]
+    return "\n".join(lines)
+
+
+class Janitor:
+    def __init__(
+        self,
+        cfg: Config,
+        *,
+        gh: Any = None,
+        call: Callable[..., Any] | None = None,
+        reviewer: Callable[..., Any] | None = None,
+        cost_log: str = "runs/agent_costs.jsonl",
+        workdir: Path | None = None,
+    ):
+        self.cfg = cfg
+        self.gh = gh
+        self.call = call
+        self.reviewer = reviewer
+        self.agent_kwargs = {"cost_log": cost_log, "daily_cap": cfg.daily_cap}
+        self.workdir = workdir
+
+    # ---------- one repo ----------
+
+    def plan_repo(
+        self, repo: str, repo_dir: Path, report: RunReport, use_agent: bool
+    ) -> list[PRPlan]:
+        open_checks: set[str] = set()
+        if self.gh is not None:
+            for pr in self.gh.open_bot_prs(repo):
+                for check in TITLES:
+                    if pr["head"]["ref"].startswith(f"janitor/{check}-"):
+                        open_checks.add(check)
+        plans = []
+        for check in self.cfg.checks:
+            try:
+                found = find_issues(
+                    repo_dir, check, self.call if use_agent else None, self.agent_kwargs
+                )
+            except Exception as e:  # one broken check shouldn't stop the others
+                report.errors.append(f"{repo} {check}: {e}")
+                continue
+            report.report_only += [f for f in found if not f.fixable]
+            fixable = [f for f in found if f.fixable][:MAX_FINDINGS_PER_PR]
+            if not fixable:
+                continue
+            plan = PRPlan(repo=repo, check=check, findings=fixable)
+            if check in open_checks:
+                plan.status, plan.note = "skipped", "a janitor PR for this is already open"
+            plans.append(plan)
+        return plans
+
+    def make_fix(
+        self, repo_dir: Path, plan: PRPlan, base: str
+    ) -> tuple[fixer.FixResult | None, testrun.TestResult]:
+        """Edit the clone on a new branch and commit. Returns the fix and the test result."""
+        fix = None
+        if plan.check == "dead-code":
+            dead_code.auto_fix(repo_dir)  # unused imports/variables: ruff's own safe fixes
+        if plan.check == "security":
+            deps = [f.extra["package"] for f in plan.findings if f.id.startswith("dep-")]
+            testrun.upgrade_packages(repo_dir, deps)
+        needs_agent = [
+            f
+            for f in plan.findings
+            if not f.extra.get("auto_fix") and not _fixed_by_lock(repo_dir, f)
+        ]
+        if needs_agent:
+            fix = fixer.fix(repo_dir, plan.check, needs_agent, call=self.call, **self.agent_kwargs)
+        return fix, self._settle(repo_dir, plan, "Fix " + plan.check + " findings", fix)
+
+    def _settle(
+        self, repo_dir: Path, plan: PRPlan, message: str, fix: fixer.FixResult | None
+    ) -> testrun.TestResult:
+        kept, dropped = gitops.keep_allowed(repo_dir, plan.check)
+        if dropped:
+            plan.note = f"reverted edits outside this fix type: {', '.join(dropped[:5])}"
+        if plan.check == "security" and "pyproject.toml" in kept:
+            if not testrun.lock_if_needed(repo_dir):
+                return testrun.TestResult(ok=False, ran=False, summary="uv couldn't update uv.lock")
+            kept, _ = gitops.keep_allowed(repo_dir, plan.check)
+        tests = testrun.run_tests(repo_dir)
+        # uv sync may create files (.venv, a refreshed lock); keep only allowed ones again.
+        kept, _ = gitops.keep_allowed(repo_dir, plan.check)
+        if not tests.ok:
+            return tests
+        title = f"{message}\n\n" + (fix.summary if fix else "Automatic fixes from ruff.")
+        if not gitops.commit(
+            repo_dir, kept, title, self.cfg.bot_name, self.cfg.bot_email, self.cfg.co_author
+        ):
+            return testrun.TestResult(ok=False, ran=tests.ran, summary="nothing changed")
+        return tests
+
+    def review_loop(
+        self,
+        repo: str,
+        repo_dir: Path,
+        plan: PRPlan,
+        base: str,
+        branch: str,
+        fix: fixer.FixResult | None,
+        tests: testrun.TestResult,
+        pr_number: int | None,
+    ) -> None:
+        for round_no in range(1, self.cfg.review_rounds + 1):
+            diff = gitops.diff_from(repo_dir, base)
+            kwargs = dict(self.agent_kwargs)
+            if self.reviewer is not None:
+                kwargs["reviewer"] = self.reviewer
+            verdict = review_diff(plan.check, diff, report_text(plan, fix, tests), **kwargs)
+            plan.rounds.append(
+                {
+                    "round": round_no,
+                    "approved": verdict.approved,
+                    "reason": verdict.reason,
+                    "notes": verdict.notes,
+                }
+            )
+            if pr_number is not None:
+                head = "approved" if verdict.approved else f"changes needed (`{verdict.reason}`)"
+                self.gh.comment(
+                    repo, pr_number, f"**reviewbot, round {round_no}: {head}**\n\n{verdict.notes}"
+                )
+            if verdict.approved:
+                plan.approved = True
+                return
+            if round_no == self.cfg.review_rounds:
+                break
+            feedback = f"Reason: {verdict.reason}. {verdict.notes}"
+            fix = fixer.fix(
+                repo_dir,
+                plan.check,
+                plan.findings,
+                call=self.call,
+                feedback=feedback,
+                **self.agent_kwargs,
+            )
+            tests = self._settle(repo_dir, plan, f"Address review round {round_no}", fix)
+            if not tests.ok:
+                if pr_number is not None:
+                    note = (
+                        f"The fixer made no more changes after round {round_no}."
+                        if tests.summary == "nothing changed"
+                        else f"The fix for round {round_no} was dropped: {tests.summary}."
+                    )
+                    self.gh.comment(repo, pr_number, note)
+                # Throw away the uncommitted attempt; the last good commit stays.
+                gitops.git(repo_dir, "checkout", "-q", "--", ".")
+                gitops.git(repo_dir, "clean", "-fdq", "-e", ".venv")
+                break
+            if pr_number is not None:
+                gitops.push(repo_dir, branch, getattr(self.gh, "token", None))
+        plan.approved = False
+
+    def run_repo(
+        self,
+        repo: str,
+        report: RunReport,
+        *,
+        dry_run: bool,
+        budget: int,
+        local_dir: Path | None = None,
+    ) -> int:
+        """Returns how many PRs were opened (or would be, in a dry run)."""
+        with tempfile.TemporaryDirectory(dir=self.workdir) as tmp:
+            repo_dir = local_dir or Path(tmp) / "repo"
+            if local_dir is None:
+                gitops.clone(self.gh.clone_url(repo), repo_dir, self.gh.token)
+            plans = self.plan_repo(repo, repo_dir, report, use_agent=not dry_run)
+            report.prs += plans
+            todo = [p for p in plans if p.status == "planned"][:budget]
+            for p in plans:
+                if p.status == "planned" and p not in todo:
+                    p.status, p.note = "skipped", "over this run's PR limit"
+            if dry_run or not todo:
+                return len(todo)
+            base = gitops.git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD").strip()
+            base_sha = gitops.git(repo_dir, "rev-parse", "HEAD").strip()
+            if self.gh is not None:
+                self.gh.ensure_labels(repo)
+            opened = 0
+            stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M")
+            for plan in todo:
+                gitops.git(repo_dir, "checkout", "-q", base)
+                gitops.git(repo_dir, "clean", "-fdq", "-e", ".venv")
+                branch = f"janitor/{plan.check}-{stamp}"
+                gitops.new_branch(repo_dir, branch)
+                try:
+                    fix, tests = self.make_fix(repo_dir, plan, base_sha)
+                except Exception as e:
+                    plan.status, plan.note = "dropped", f"fixer failed: {e}"
+                    continue
+                if not tests.ok:
+                    plan.status, plan.note = "dropped", tests.summary
+                    continue
+                number = None
+                if self.gh is not None:
+                    gitops.push(repo_dir, branch, self.gh.token)
+                    pr = self.gh.create_pr(
+                        repo, branch, base, TITLES[plan.check], pr_body(plan, fix, tests)
+                    )
+                    number, plan.url = pr["number"], pr["html_url"]
+                    self.gh.add_labels(repo, number, [f"fix: {plan.check}"])
+                plan.status = "opened"
+                opened += 1
+                try:
+                    self.review_loop(repo, repo_dir, plan, base_sha, branch, fix, tests, number)
+                except Exception as e:
+                    report.errors.append(f"{repo} {plan.check} review: {e}")
+                    plan.approved = False
+                if number is not None:
+                    self.gh.add_labels(
+                        repo, number, ["bot-approved" if plan.approved else "needs-you"]
+                    )
+            return opened
+
+
+def _fixed_by_lock(repo_dir: Path, finding: Finding) -> bool:
+    """True if `uv lock --upgrade-package` already moved this package past its fix version."""
+    if not finding.id.startswith("dep-") or not (repo_dir / "uv.lock").exists():
+        return False
+    fix_version = finding.extra.get("fix_version")
+    name = finding.extra.get("package", "").lower().replace("_", "-")
+    text = (repo_dir / "uv.lock").read_text(encoding="utf-8")
+    current = None
+    for block in text.split("[[package]]"):
+        if f'name = "{name}"' in block:
+            for line in block.splitlines():
+                if line.startswith("version = "):
+                    current = line.split('"')[1]
+                    break
+    if current is None or fix_version is None:
+        return False
+    return security._version_key(current) >= security._version_key(fix_version)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--config", default="janitor.toml")
+    ap.add_argument("--repo", action="append", help="limit to these repos (must be in the config)")
+    ap.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="run the plain checks and list the PRs it would open; no Claude calls, no PRs",
+    )
+    ap.add_argument(
+        "--local",
+        type=Path,
+        help="work on a local folder instead of GitHub: commits on a local branch, no push",
+    )
+    ap.add_argument("--out", default="runs")
+    args = ap.parse_args(argv)
+
+    cfg = load_config(args.config)
+    report = RunReport(
+        started=datetime.now(UTC).isoformat(timespec="seconds"), dry_run=args.dry_run
+    )
+    from agentcall import call_agent  # imported here so tests and dry runs need no Claude Code
+
+    call = None if args.dry_run else call_agent
+    if args.local:
+        janitor = Janitor(cfg, call=call)
+        janitor.run_repo(
+            args.local.name,
+            report,
+            dry_run=args.dry_run,
+            budget=cfg.max_prs,
+            local_dir=args.local.resolve(),
+        )
+    else:
+        repos = args.repo or cfg.repos
+        not_allowed = [r for r in repos if not cfg.allows(r)]
+        if not_allowed:
+            print(f"Not in janitor.toml's repos list, refusing: {', '.join(not_allowed)}")
+            return 2
+        if not repos:
+            print("No repos in janitor.toml, so there is nothing to do.")
+            return 0
+        from janitor.github import GitHub
+
+        janitor = Janitor(cfg, gh=GitHub(), call=call)
+        budget = cfg.max_prs
+        for repo in repos:
+            try:
+                budget -= janitor.run_repo(repo, report, dry_run=args.dry_run, budget=budget)
+            except Exception as e:
+                report.errors.append(f"{repo}: {e}")
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = report.started.replace(":", "").replace("-", "")
+    (out / f"run-{stamp}.json").write_text(json.dumps(report.to_json(), indent=2), encoding="utf-8")
+    md = report.markdown()
+    print(md)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(md)
+    return 1 if report.errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

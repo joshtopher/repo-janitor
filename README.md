@@ -1,0 +1,73 @@
+# repo-janitor
+
+A bot that checks my repos for security problems, stale docs and dead code, opens a fix PR
+for each kind of problem, and has [reviewbot](https://github.com/joshtopher/reviewbot) review
+every PR until it passes. PRs come from **janitor bot** and stay open for me to review. The bot
+never merges.
+
+## How one run works
+
+1. Clone each allowed repo.
+2. Plain tools find the problems. The AI fixes them; it doesn't hunt, except for README claims.
+3. For each fix type with findings, a fixer agent (`claude -p` with read and edit tools only)
+   makes the change on a new branch.
+4. The repo's own tests and lint run. A fix that breaks them is dropped.
+5. The PR opens with a `fix: ...` label.
+6. reviewbot reviews the diff and posts its verdict as a comment. If it asks for changes, the
+   fixer gets the notes and pushes another commit, up to 3 rounds.
+7. The PR ends with `bot-approved`, or `needs-you` if reviewbot still has concerns.
+
+| Fix type | Found by | Fixer may change |
+| --- | --- | --- |
+| `fix: security` | [pip-audit](https://github.com/pypa/pip-audit) (packages with known holes), [bandit](https://github.com/PyCQA/bandit) (risky code) | Python files and dependency files |
+| `fix: stale-docs` | A script (files, functions and flags the docs name that don't exist) and an agent (README claims that don't match the code) | Docs only |
+| `fix: dead-code` | [ruff](https://github.com/astral-sh/ruff) (unused imports and variables, fixed without AI) and [vulture](https://github.com/jendrikseipp/vulture) (unused functions and classes) | Python files |
+
+## Guardrails
+
+- Only repos listed in `janitor.toml` and covered by the janitor bot app are touched.
+- At most 3 PRs a run, one per fix type per repo. A fix type with an open janitor PR is skipped.
+- Edits outside a fix type's allowed files are reverted, and `.github/` is never changed.
+- Leaked keys or passwords are listed in the run summary with the value hidden, never put in a
+  PR: the real fix is changing the key.
+- The target repo's tests run without the bot's tokens in their environment, and the clone
+  never stores the token.
+- Claude calls are capped per day (`daily_cap`), and every call is logged with its cost.
+
+## Setup
+
+1. Create a GitHub App named `janitor bot` (Settings, Developer settings, GitHub Apps). Turn
+   webhooks off. Permissions: Contents, Pull requests and Issues set to Read and write.
+2. Generate a private key, then install the app on only the repos it may fix.
+3. Add these secrets to this repo:
+   - `JANITOR_APP_CLIENT_ID`: the app's Client ID
+   - `JANITOR_APP_PRIVATE_KEY`: the whole private key file
+   - `CLAUDE_CODE_OAUTH_TOKEN`: from `claude setup-token`, so runs use a Claude plan
+4. List the repos in `janitor.toml`.
+5. Actions, janitor, Run workflow. The dry-run box is on by default.
+
+Runs every Monday, and on demand from the Actions tab.
+
+## Run it locally
+
+```bash
+uv sync
+uv run janitor --local ../some-repo --dry-run   # list what it would fix
+uv run janitor --local ../some-repo             # fix on local branches, no push, no PRs
+```
+
+`--local` needs Claude Code installed and signed in, unless `--dry-run` is set.
+
+## Built from
+
+- [agent-toolkit](https://github.com/joshtopher/agent-toolkit): `agentcall` runs each
+  `claude -p` call with a JSON schema, a cost log and a daily cap.
+- [reviewbot](https://github.com/joshtopher/reviewbot): the reviewer agent.
+
+## Development
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check .
+```

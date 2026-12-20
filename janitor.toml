@@ -1,0 +1,19 @@
+# Repos the bot may open PRs on. Empty means it opens nothing.
+# Example: repos = ["joshtopher/agent-toolkit"]
+repos = []
+
+# Checks to run, in this order.
+checks = ["security", "stale-docs", "dead-code"]
+
+# Most PRs one run may open, across all repos.
+max_prs = 3
+
+# Most reviewbot rounds per PR before it gets the needs-you label.
+review_rounds = 3
+
+# Most Claude calls per day (counted in runs/agent_costs.jsonl).
+daily_cap = 30
+
+# Name on the fix commits the bot makes in your repos. Claude is added as co-author.
+# The email comes from the GitHub App in Actions (JANITOR_BOT_EMAIL), so leave it unset here.
+bot_name = "janitor bot"
