@@ -76,7 +76,7 @@ were cut.
 4. List the repos in `janitor.toml`.
 5. Actions, janitor, Run workflow. The dry-run box is on by default.
 
-Runs every Monday, and on demand from the Actions tab.
+Runs every day, and on demand from the Actions tab.
 
 ## Run it locally
 
