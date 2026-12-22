@@ -8,7 +8,9 @@ never merges.
 ## How one run works
 
 1. Clone each allowed repo.
-2. Plain tools find the problems. The AI fixes them; it doesn't hunt, except for README claims.
+2. In Python repos, plain tools find the problems. The AI fixes them; it doesn't hunt, except for
+   README claims. In [other repos](#repos-that-arent-python), AI agents also hunt for problems in
+   the code.
 3. For each fix type with findings, a fixer agent (`claude -p` with read and edit tools only)
    makes the change on a new branch.
 4. The repo's own tests and lint run. A fix that breaks passing tests is dropped.
@@ -39,9 +41,9 @@ More ideas borrowed from pstack:
 
 | Fix type | Found by | Fixer may change |
 | --- | --- | --- |
-| `fix: security` | [pip-audit](https://github.com/pypa/pip-audit) (packages with known holes), [bandit](https://github.com/PyCQA/bandit) (risky code) | Python files and dependency files |
+| `fix: security` | [pip-audit](https://github.com/pypa/pip-audit) (packages with known holes), [bandit](https://github.com/PyCQA/bandit) (risky code) | Code files (Python, C#, JavaScript, Go and others) and dependency files |
 | `fix: stale-docs` | A script (files, functions and flags the docs name that don't exist) and an agent (README claims that don't match the code) | Docs only |
-| `fix: dead-code` | [ruff](https://github.com/astral-sh/ruff) (unused imports and variables, fixed without AI) and [vulture](https://github.com/jendrikseipp/vulture) (unused functions and classes) | Python files |
+| `fix: dead-code` | [ruff](https://github.com/astral-sh/ruff) (unused imports and variables, fixed without AI) and [vulture](https://github.com/jendrikseipp/vulture) (unused functions and classes) | Code files (Python, C#, JavaScript, Go and others) |
 
 ## Runs so far
 
@@ -55,7 +57,8 @@ were cut.
 
 ## Guardrails
 
-- Only repos listed in `janitor.toml` and covered by the janitor bot app are touched.
+- Only repos listed in `janitor.toml` or the `JANITOR_PRIVATE_REPOS` secret, and covered by the
+  janitor bot app, are touched.
 - At most 3 PRs a run, one per fix type per repo. A fix type with an open janitor PR is skipped.
 - Edits outside a fix type's allowed files are reverted, and `.github/` is never changed.
 - Leaked keys or passwords are listed in the run summary with the value hidden, never put in a
