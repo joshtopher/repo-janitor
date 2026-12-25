@@ -65,7 +65,9 @@ were cut.
   PR: the real fix is changing the key.
 - The target repo's tests run without the bot's tokens in their environment, and the clone
   never stores the token.
-- Claude calls are capped per day (`daily_cap`), and every call is logged with its cost.
+- Claude calls are capped (`daily_cap`), and every call is logged with its cost. The cap counts
+  the calls in `runs/agent_costs.jsonl`. In Actions that log starts empty each run, so the cap
+  covers one run, not the whole day.
 
 ## Setup
 
